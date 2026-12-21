@@ -779,6 +779,11 @@
     el('btnOpenDeploy').addEventListener('click', function () { el('deployModal').hidden = false; });
     el('btnCloseDeploy').addEventListener('click', function () { el('deployModal').hidden = true; });
     el('deployModalBackdrop').addEventListener('click', function () { el('deployModal').hidden = true; });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !el('deployModal').hidden) {
+        el('deployModal').hidden = true;
+      }
+    });
 
     // 탭 전환
     document.querySelectorAll('[data-criteria-tab]').forEach(function (btn) {
