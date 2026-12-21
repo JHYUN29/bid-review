@@ -20,10 +20,16 @@
     quantResults: [],
     overrides: {}, // { [rowId]: { status, memo } }
     filters: {
+      allStatus: 'all',
+      allScope: 'all',
       otherStatus: 'all',
       otherGroup: 'all',
       quantStatus: 'all',
       quantGroup: 'all'
+    },
+    ocr: {
+      running: false,
+      cancelRequested: false
     },
     viewer: {
       docId: '',
@@ -122,8 +128,20 @@
     }
 
     listEl.innerHTML = docs.map(function (doc) {
-      const scanBadge = doc.hasScannedContent
-        ? `<span class="tag tag-warn">스캔 의심 ${doc.scannedPages.length}쪽</span>`
+      let pdfBadge = '';
+      if (doc.ext === 'pdf') {
+        if (doc.ocrApplied && !doc.hasScannedContent) {
+          pdfBadge = `<span class="tag tag-green">OCR 완료 ${doc.ocrPages.length}쪽</span>`;
+        } else if (doc.ocrApplied && doc.hasScannedContent) {
+          pdfBadge = `<span class="tag tag-green">OCR 완료 ${doc.ocrPages.length}쪽</span> <span class="tag tag-warn">텍스트 부족 ${doc.scannedPages.length}쪽</span>`;
+        } else if (doc.hasScannedContent) {
+          pdfBadge = `<span class="tag tag-warn">스캔 의심 ${doc.scannedPages.length}쪽</span>`;
+        } else {
+          pdfBadge = `<span class="tag tag-blue">텍스트/OCR PDF</span>`;
+        }
+      }
+      const ocrBtn = (doc.ext === 'pdf' && doc.hasScannedContent && doc.pdfDoc)
+        ? `<button type="button" class="btn btn-primary btn-xs" data-ocr-role="${escapeHtml(role)}" data-ocr-id="${escapeHtml(doc.id)}">🔍 스캔 OCR</button>`
         : '';
       const warnText = (doc.warnings && doc.warnings.length)
         ? `<div class="file-warning">⚠ ${escapeHtml(doc.warnings[0])}</div>`
@@ -137,11 +155,12 @@
               <span>${formatBytes(doc.fileSize)}</span>
               <span>${doc.pageCount}쪽</span>
               <span>텍스트 ${doc.text.length.toLocaleString()}자</span>
-              ${scanBadge}
+              ${pdfBadge}
             </div>
             ${warnText}
           </div>
           <div class="file-actions">
+            ${ocrBtn}
             <button type="button" class="btn btn-outline btn-xs" data-view-doc="${escapeHtml(doc.id)}">원문/스캔 보기</button>
             <button type="button" class="btn btn-ghost btn-xs" data-remove-role="${escapeHtml(role)}" data-remove-id="${escapeHtml(doc.id)}">삭제</button>
           </div>
@@ -185,23 +204,46 @@
 
     const m = crit.metadata || {};
     const metaCards = [
-      { label: '공고번호', value: m.noticeNumber || '미감지' },
-      { label: '공고명 (사업명)', value: m.projectName || '미감지' },
-      { label: '수요/발주기관', value: m.agency || '미감지' },
-      { label: '공고일', value: m.noticeDate ? m.noticeDate.iso : '미감지' },
-      { label: '제출마감일시', value: m.deadline || '미감지' },
-      { label: '추정가격/예산', value: m.budget || '미감지' },
-      { label: '계약방법', value: m.contractMethod || '미감지' },
-      { label: '공동수급', value: m.jointVentureAllowed || '미명시' }
+      { key: 'noticeNumber', label: '공고번호', value: m.noticeNumber || '', placeholder: '예: 202612-00482-00' },
+      { key: 'projectName', label: '공고명 (사업명)', value: m.projectName || '', placeholder: '직접 입력 가능' },
+      { key: 'agency', label: '수요/발주기관', value: m.agency || '', placeholder: '직접 입력 가능' },
+      { key: 'noticeDate', label: '공고일 (YYYY-MM-DD)', value: m.noticeDate ? m.noticeDate.iso : '', placeholder: '예: 2026-12-10' },
+      { key: 'deadline', label: '제출마감일시', value: m.deadline || '', placeholder: '직접 입력 가능' },
+      { key: 'budget', label: '추정가격/예산', value: m.budget || '', placeholder: '직접 입력 가능' },
+      { key: 'contractMethod', label: '계약방법', value: m.contractMethod || '', placeholder: '직접 입력 가능' },
+      { key: 'jointVentureAllowed', label: '공동수급', value: m.jointVentureAllowed || '미명시', placeholder: '허용 / 불가' }
     ];
     el('noticeMetaGrid').innerHTML = metaCards.map(function (c) {
       return `
         <div class="meta-cell">
           <div class="meta-cell-label">${escapeHtml(c.label)}</div>
-          <div class="meta-cell-value">${escapeHtml(c.value)}</div>
+          <input type="text" class="meta-input" data-meta-key="${escapeHtml(c.key)}" value="${escapeHtml(c.value)}" placeholder="${escapeHtml(c.placeholder)}">
         </div>
       `;
     }).join('');
+
+    const secBox = el('noticeOtherSectionBox');
+    const secSum = el('noticeOtherSectionSummary');
+    const secPre = el('noticeOtherSectionText');
+    const sec = crit.otherDocsSection || { found: false, mode: 'not_found', title: '', text: '' };
+    if (secBox && secSum && secPre) {
+      if (sec.found && sec.mode === 'other_docs_explicit') {
+        secBox.className = 'callout callout-info';
+        secSum.textContent = `공고문 내 [기타서류] 항목 원문 영역만 기준 추출됨: "${sec.title}" (클릭하여 원문 확인)`;
+        secPre.textContent = sec.text;
+        secBox.open = false;
+      } else if (sec.found && sec.mode === 'fallback_submit_docs') {
+        secBox.className = 'callout callout-warn';
+        secSum.textContent = `별도 '기타서류' 제목이 없어 [${sec.title}] 영역을 기준으로 추출했습니다 (클릭하여 원문 확인)`;
+        secPre.textContent = sec.text;
+        secBox.open = false;
+      } else {
+        secBox.className = 'callout callout-warn';
+        secSum.textContent = '⚠ 공고문에서 "기타서류" 항목을 자동으로 찾지 못했습니다. (다른 항목 서류는 제외됨)';
+        secPre.textContent = '공고문에 별도 "기타서류" 표기가 없거나 스캔 이미지일 수 있습니다. 아래 "+ 서류 기준 추가"로 직접 기준을 등록하거나 로컬 OCR을 실행해 주세요.';
+        secBox.open = true;
+      }
+    }
 
     const qualBox = el('noticeQualRulesBox');
     const hasQual = (crit.industryCodes && crit.industryCodes.length) || (crit.qualificationRules && crit.qualificationRules.length);
@@ -216,7 +258,7 @@
     }
 
     const groups = ['basic', 'agent', 'qualification'];
-    el('noticeItemsContainer').innerHTML = groups.map(function (g) {
+    const renderedGroups = groups.map(function (g) {
       const items = (crit.items || []).filter(function (it) { return it.group === g; });
       if (!items.length) return '';
       return `
@@ -227,8 +269,8 @@
           </div>
           ${items.map(function (it) {
             const detectedBadge = it.detectedInNotice
-              ? '<span class="tag tag-green">공고문 명시</span>'
-              : '<span class="tag tag-gray">기본 권고</span>';
+              ? '<span class="tag tag-green">기타서류 명시</span>'
+              : '<span class="tag tag-gray">사용자 추가</span>';
             return `
               <div class="crit-row ${it.enabled === false ? 'is-disabled' : ''}">
                 <input type="checkbox" data-notice-toggle="${escapeHtml(it.id)}" ${it.enabled !== false ? 'checked' : ''}>
@@ -260,6 +302,7 @@
         </div>
       `;
     }).join('');
+    el('noticeItemsContainer').innerHTML = renderedGroups || '<div class="empty-state"><p>추출된 기타서류 항목이 없습니다. 아래에서 직접 서류 기준을 추가해 주세요.</p></div>';
   }
 
   function renderRfpCriteria() {
@@ -424,22 +467,94 @@
       }).join('');
     }
 
+    syncKpiAndFilterUI(allResults);
+    renderResultsTable('all', allResults, el('allResultsTable'), state.filters.allStatus, state.filters.allScope);
     renderResultsTable('other', state.otherResults, el('otherResultsTable'), state.filters.otherStatus, state.filters.otherGroup);
     renderResultsTable('quant', state.quantResults, el('quantResultsTable'), state.filters.quantStatus, state.filters.quantGroup);
   }
 
+  function syncKpiAndFilterUI(allResults) {
+    const active = state.filters.allStatus || 'all';
+    document.querySelectorAll('[data-kpi-filter]').forEach(function (btn) {
+      btn.classList.toggle('is-selected', btn.getAttribute('data-kpi-filter') === active);
+    });
+    const allBar = el('allFilterBar');
+    if (allBar) {
+      allBar.querySelectorAll('[data-all-status]').forEach(function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-all-status') === state.filters.allStatus);
+      });
+      allBar.querySelectorAll('[data-all-scope]').forEach(function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-all-scope') === state.filters.allScope);
+      });
+    }
+    const otherBar = el('otherFilterBar');
+    if (otherBar) {
+      otherBar.querySelectorAll('[data-other-status]').forEach(function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-other-status') === state.filters.otherStatus);
+      });
+    }
+    const quantBar = el('quantFilterBar');
+    if (quantBar) {
+      quantBar.querySelectorAll('[data-quant-status]').forEach(function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-quant-status') === state.filters.quantStatus);
+      });
+    }
+
+    const banner = el('kpiActiveBanner');
+    const textEl = el('kpiActiveText');
+    if (banner && textEl) {
+      if (active === 'all') {
+        banner.hidden = true;
+      } else {
+        const list = allResults || state.otherResults.concat(state.quantResults);
+        const count = list.filter(function (r) {
+          if (state.filters.allScope !== 'all' && r.docScope !== state.filters.allScope) return false;
+          return r.status === active;
+        }).length;
+        const label = STATUS_LABELS[active] || active;
+        banner.className = `kpi-active-banner no-print is-${active}`;
+        textEl.textContent = `필터 적용 중: "${label}" 항목만 표시 (${count}건)`;
+        banner.hidden = false;
+      }
+    }
+  }
+
+  function applyKpiFilter(status, shouldScroll) {
+    const next = status || 'all';
+    state.filters.allStatus = next;
+    state.filters.otherStatus = next;
+    state.filters.quantStatus = next;
+    const allResults = state.otherResults.concat(state.quantResults);
+    activateResultTab('all');
+    syncKpiAndFilterUI(allResults);
+    renderResultsTable('all', allResults, el('allResultsTable'), state.filters.allStatus, state.filters.allScope);
+    renderResultsTable('other', state.otherResults, el('otherResultsTable'), state.filters.otherStatus, state.filters.otherGroup);
+    renderResultsTable('quant', state.quantResults, el('quantResultsTable'), state.filters.quantStatus, state.filters.quantGroup);
+    if (shouldScroll) {
+      const target = el('resultAllPane');
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
   function renderResultsTable(scope, rows, container, statusFilter, groupFilter) {
+    if (!container) return;
     if (!rows.length) {
-      const msg = scope === 'other'
-        ? '공고문과 기타서류를 모두 업로드하면 검토 결과가 여기에 표시됩니다.'
-        : '제안요청서(RFP)와 정량제안서를 모두 업로드하면 5대 영역 검토 결과가 여기에 표시됩니다.';
+      const msg = scope === 'all'
+        ? '검토 결과가 없습니다.'
+        : (scope === 'other'
+          ? '공고문과 기타서류를 모두 업로드하면 검토 결과가 여기에 표시됩니다.'
+          : '제안요청서(RFP)와 정량제안서를 모두 업로드하면 5대 영역 검토 결과가 여기에 표시됩니다.');
       container.innerHTML = `<div class="empty-state"><p>${msg}</p></div>`;
       return;
     }
 
     const filtered = rows.filter(function (r) {
       if (statusFilter !== 'all' && r.status !== statusFilter) return false;
-      if (groupFilter !== 'all' && r.group !== groupFilter) return false;
+      if (scope === 'all') {
+        if (groupFilter !== 'all' && r.docScope !== groupFilter) return false;
+      } else {
+        if (groupFilter !== 'all' && r.group !== groupFilter) return false;
+      }
       return true;
     });
 
@@ -452,10 +567,15 @@
       const ov = state.overrides[r.id] || {};
       const memoVal = ov.memo || r.memo || '';
       const badge = `<span class="status-badge status-${r.status}">${STATUS_LABELS[r.status] || r.status}</span>${r.isOverridden ? '<div class="muted-note">수동변경됨</div>' : ''}`;
+      const scopeBadge = scope === 'all'
+        ? (r.docScope === 'other'
+          ? '<span class="tag tag-green" style="margin-bottom:3px">기타서류</span> '
+          : '<span class="tag tag-purple" style="margin-bottom:3px">정량제안서</span> ')
+        : '';
       return `
-        <tr class="row-${r.status}">
+        <tr class="row-${r.status}" data-row-status="${escapeHtml(r.status)}">
           <td>
-            <span class="tag tag-gray">${escapeHtml(r.groupLabel)}</span>
+            ${scopeBadge}<span class="tag tag-gray">${escapeHtml(r.groupLabel)}</span>
             <div class="muted-note" style="margin-top:3px">${escapeHtml(r.required)}</div>
           </td>
           <td><strong>${escapeHtml(r.title)}</strong></td>
@@ -483,7 +603,7 @@
       <table class="result-table">
         <thead>
           <tr>
-            <th style="width:125px">영역/구분</th>
+            <th style="width:${scope === 'all' ? '155px' : '125px'}">영역/구분</th>
             <th style="width:170px">검토 항목</th>
             <th style="width:100px">결과</th>
             <th>상세 비교 내용 · 조치 방법</th>
@@ -543,7 +663,17 @@
       warnEl.hidden = true;
       textWrap.hidden = false;
       canvasWrap.hidden = true;
+      el('btnViewerRunOcr').hidden = true;
       return;
+    }
+
+    const ocrBtnViewer = el('btnViewerRunOcr');
+    if (ocrBtnViewer) {
+      const canOcr = !!(doc.pdfDoc && (doc.hasScannedContent || !doc.ocrApplied));
+      ocrBtnViewer.hidden = !canOcr;
+      ocrBtnViewer.textContent = doc.hasScannedContent
+        ? `🔍 스캔 OCR 실행 (${doc.scannedPages.length}쪽)`
+        : '🔍 전체 페이지 OCR 다시 실행';
     }
 
     const total = Math.max(1, doc.pageCount || doc.pages.length || 1);
@@ -553,7 +683,7 @@
 
     if (doc.hasScannedContent) {
       warnEl.hidden = false;
-      warnEl.textContent = `⚠ 이 PDF는 스캔 이미지로 추정되는 페이지(${doc.scannedPages.join(', ')}쪽)가 있습니다. 'PDF 화면(스캔 확인)' 버튼을 눌러 직접 확인하세요.`;
+      warnEl.textContent = `⚠ 이 PDF는 스캔 이미지로 추정되는 페이지(${doc.scannedPages.join(', ')}쪽)가 있습니다. '스캔 OCR 실행' 버튼으로 글자를 읽거나 'PDF 화면(스캔 확인)'에서 직접 확인하세요.`;
     } else if (doc.warnings && doc.warnings.length) {
       warnEl.hidden = false;
       warnEl.textContent = `ℹ ${doc.warnings.join(' / ')}`;
@@ -613,9 +743,90 @@
     document.querySelectorAll('[data-result-tab]').forEach(function (b) {
       b.classList.toggle('is-active', b.getAttribute('data-result-tab') === name);
     });
+    el('resultAllPane').classList.toggle('is-active', name === 'all');
     el('resultOtherPane').classList.toggle('is-active', name === 'other');
     el('resultQuantPane').classList.toggle('is-active', name === 'quant');
     el('resultViewerPane').classList.toggle('is-active', name === 'viewer');
+  }
+
+  function findDocRoleById(docId) {
+    const roles = ['notice', 'rfp', 'other', 'quant'];
+    for (let i = 0; i < roles.length; i += 1) {
+      if (state.docs[roles[i]].some(function (d) { return d.id === docId; })) {
+        return roles[i];
+      }
+    }
+    return '';
+  }
+
+  function setOcrProgress(visible, statusText, pct) {
+    const bar = el('ocrProgressBar');
+    if (!bar) return;
+    bar.hidden = !visible;
+    if (visible) {
+      el('ocrStatusText').textContent = statusText || '로컬 OCR 처리 중...';
+      const safePct = Math.max(0, Math.min(100, Math.round(pct || 0)));
+      el('ocrPercentText').textContent = `${safePct}%`;
+      el('ocrProgressFill').style.width = `${safePct}%`;
+    }
+  }
+
+  async function runOcrBatch(role, targetDocs, forceAll) {
+    if (!targetDocs || !targetDocs.length) return;
+    if (state.ocr.running) {
+      showToast('이미 다른 문서의 OCR 작업이 진행 중입니다. 잠시 후 다시 시도하세요.');
+      return;
+    }
+
+    state.ocr.running = true;
+    state.ocr.cancelRequested = false;
+    let totalProcessed = 0;
+    let wasCancelled = false;
+
+    try {
+      for (let i = 0; i < targetDocs.length; i += 1) {
+        if (state.ocr.cancelRequested) {
+          wasCancelled = true;
+          break;
+        }
+        const doc = targetDocs[i];
+        const res = await Parsers.runOcrOnPdfDoc(doc, {
+          forceAll: !!forceAll,
+          lang: 'kor+eng',
+          shouldCancel: function () { return state.ocr.cancelRequested; },
+          onProgress: function (info) {
+            const pct = ((i + info.progress) / targetDocs.length) * 100;
+            const msg = `로컬 OCR (${i + 1}/${targetDocs.length}) · ${info.fileName} — ${info.pageNumber}쪽 (${info.pageIndex}/${info.totalTargetPages}) · ${info.stage}`;
+            setOcrProgress(true, msg, pct);
+          }
+        });
+        totalProcessed += res.processed;
+        if (res.cancelled) {
+          wasCancelled = true;
+          break;
+        }
+      }
+      renderAllFileLists();
+      if (role === 'notice' || role === 'rfp') {
+        rebuildCriteria(role);
+      }
+      runReview(true);
+      renderViewer();
+      showToast(wasCancelled
+        ? `OCR이 중지되었습니다. (${totalProcessed}쪽까지 반영 완료)`
+        : `로컬 OCR 완료! 총 ${totalProcessed}쪽의 텍스트를 반영해 재검토했습니다.`);
+    } catch (err) {
+      alert('로컬 OCR 실행 중 오류가 발생했습니다:\n' + (err.message || err));
+    } finally {
+      state.ocr.running = false;
+      state.ocr.cancelRequested = false;
+      setOcrProgress(false);
+    }
+  }
+
+  async function runOcrForDoc(role, doc) {
+    if (!doc || !doc.pdfDoc) return;
+    await runOcrBatch(role, [doc], !doc.hasScannedContent);
   }
 
   async function handleFilesUpload(role, fileList) {
@@ -630,7 +841,15 @@
         activateCriteriaTab(role);
       }
       runReview(true);
-      showToast(`${docs.length}개 파일이 분석되었습니다.`);
+
+      const autoOcrEl = el('chkAutoOcr');
+      const scannedNewDocs = docs.filter(function (d) { return d.ext === 'pdf' && d.hasScannedContent && d.pdfDoc; });
+      if (autoOcrEl && autoOcrEl.checked && scannedNewDocs.length) {
+        showToast(`스캔 PDF ${scannedNewDocs.length}개가 감지되어 자동 로컬 OCR을 시작합니다.`);
+        await runOcrBatch(role, scannedNewDocs, false);
+      } else {
+        showToast(`${docs.length}개 파일이 분석되었습니다.`);
+      }
     }
     if (errors.length) {
       alert('일부 파일을 읽지 못했습니다:\n' + errors.map(function (e) { return `- ${e.fileName}: ${e.message}`; }).join('\n'));
@@ -677,21 +896,34 @@
     renderAllFileLists();
     rebuildCriteria('notice');
     rebuildCriteria('rfp');
+    state.filters.allStatus = 'all';
+    state.filters.allScope = 'all';
+    state.filters.otherStatus = 'all';
+    state.filters.quantStatus = 'all';
     runReview(true);
     activateCriteriaTab('notice');
-    activateResultTab('other');
+    applyKpiFilter('all', false);
     showToast('샘플 공고문·제안요청서 및 제출서류를 불러와 검토를 완료했습니다!');
     el('resultsDashboard').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function resetAll() {
     if (!confirm('업로드한 모든 문서, 기준, 검토 결과를 초기화할까요?')) return;
+    state.ocr.cancelRequested = true;
     state.docs = { notice: [], rfp: [], other: [], quant: [] };
     state.noticeCriteria = null;
     state.rfpCriteria = null;
     state.otherResults = [];
     state.quantResults = [];
     state.overrides = {};
+    state.filters = {
+      allStatus: 'all',
+      allScope: 'all',
+      otherStatus: 'all',
+      otherGroup: 'all',
+      quantStatus: 'all',
+      quantGroup: 'all'
+    };
     state.viewer = { docId: '', pageNumber: 1, mode: 'text' };
     renderAllFileLists();
     renderNoticeCriteria();
@@ -785,6 +1017,20 @@
       }
     });
 
+    // KPI 카드 클릭 필터
+    document.querySelectorAll('[data-kpi-filter]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        applyKpiFilter(btn.getAttribute('data-kpi-filter'), true);
+      });
+    });
+    el('btnClearKpiFilter').addEventListener('click', function () {
+      applyKpiFilter('all', false);
+    });
+    el('btnCancelOcr').addEventListener('click', function () {
+      state.ocr.cancelRequested = true;
+      el('ocrStatusText').textContent = '현재 페이지 완료 후 OCR 중지 중...';
+    });
+
     // 탭 전환
     document.querySelectorAll('[data-criteria-tab]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -797,8 +1043,17 @@
       });
     });
 
-    // 파일 목록 클릭 위임 (보기 / 삭제)
+    // 파일 목록 클릭 위임 (보기 / OCR / 삭제)
     document.body.addEventListener('click', function (e) {
+      const ocrBtn = e.target.closest('[data-ocr-id]');
+      if (ocrBtn) {
+        const role = ocrBtn.getAttribute('data-ocr-role');
+        const id = ocrBtn.getAttribute('data-ocr-id');
+        const doc = (state.docs[role] || []).find(function (d) { return d.id === id; });
+        if (doc) runOcrForDoc(role, doc);
+        return;
+      }
+
       const viewBtn = e.target.closest('[data-view-doc]');
       if (viewBtn) {
         openViewerForDoc(viewBtn.getAttribute('data-view-doc'));
@@ -847,9 +1102,21 @@
       }
     });
 
-    // 기준 체크/셀렉트/숫자 변경 위임
+    // 공고문 메타데이터 직접 수정 반영
     document.body.addEventListener('change', function (e) {
       const t = e.target;
+      if (t.matches('[data-meta-key]') && state.noticeCriteria) {
+        const key = t.getAttribute('data-meta-key');
+        const val = t.value.trim();
+        state.noticeCriteria.metadata = state.noticeCriteria.metadata || {};
+        if (key === 'noticeDate') {
+          state.noticeCriteria.metadata.noticeDate = CriteriaExtractor.parseKoreanDate(val);
+        } else {
+          state.noticeCriteria.metadata[key] = val;
+        }
+        runReview(true);
+        return;
+      }
       if (t.matches('[data-notice-toggle]') && state.noticeCriteria) {
         const item = state.noticeCriteria.items.find(function (it) { return it.id === t.getAttribute('data-notice-toggle'); });
         if (item) { item.enabled = t.checked; renderNoticeCriteria(); runReview(true); }
@@ -944,6 +1211,25 @@
     });
 
     // 필터 바
+    el('allFilterBar').addEventListener('click', function (e) {
+      const sBtn = e.target.closest('[data-all-status]');
+      const scBtn = e.target.closest('[data-all-scope]');
+      if (sBtn) {
+        const st = sBtn.getAttribute('data-all-status');
+        state.filters.allStatus = st;
+        state.filters.otherStatus = st;
+        state.filters.quantStatus = st;
+      }
+      if (scBtn) {
+        state.filters.allScope = scBtn.getAttribute('data-all-scope');
+      }
+      const allResults = state.otherResults.concat(state.quantResults);
+      syncKpiAndFilterUI(allResults);
+      renderResultsTable('all', allResults, el('allResultsTable'), state.filters.allStatus, state.filters.allScope);
+      renderResultsTable('other', state.otherResults, el('otherResultsTable'), state.filters.otherStatus, state.filters.otherGroup);
+      renderResultsTable('quant', state.quantResults, el('quantResultsTable'), state.filters.quantStatus, state.filters.quantGroup);
+    });
+
     el('otherFilterBar').addEventListener('click', function (e) {
       const sBtn = e.target.closest('[data-other-status]');
       const gBtn = e.target.closest('[data-other-group]');
@@ -993,6 +1279,12 @@
     el('btnViewerModeCanvas').addEventListener('click', function () {
       state.viewer.mode = 'canvas';
       renderViewer();
+    });
+    el('btnViewerRunOcr').addEventListener('click', function () {
+      const doc = getAllDocs().find(function (d) { return d.id === state.viewer.docId; });
+      if (!doc) return;
+      const role = findDocRoleById(doc.id);
+      if (role) runOcrForDoc(role, doc);
     });
   }
 

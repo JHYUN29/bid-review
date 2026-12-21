@@ -137,14 +137,14 @@
       const charCount = getCharCount(pageText);
       const isScanned = charCount < 25;
       if (isScanned) scannedPages.push(p);
-      pages.push({ pageNumber: p, text: pageText, charCount, isScanned });
+      pages.push({ pageNumber: p, text: pageText, charCount, isScanned, ocrApplied: false });
       fullParts.push(pageText ? `[${p}쪽]\n${pageText}` : `[${p}쪽] (텍스트 미감지 - 스캔 이미지 가능)`);
     }
 
     const hasScannedContent = scannedPages.length > 0;
     if (hasScannedContent) {
       warnings.push(
-        `총 ${pdfDoc.numPages}쪽 중 ${scannedPages.length}쪽(${scannedPages.slice(0, 8).join(', ')}${scannedPages.length > 8 ? ' 등' : ''}쪽)에서 텍스트가 거의 감지되지 않았습니다. 스캔 이미지 PDF인 경우 '원문/스캔 보기'에서 육안 확인해 주세요.`
+        `총 ${pdfDoc.numPages}쪽 중 ${scannedPages.length}쪽(${scannedPages.slice(0, 8).join(', ')}${scannedPages.length > 8 ? ' 등' : ''}쪽)에서 텍스트가 거의 감지되지 않았습니다. '스캔 OCR' 버튼을 누르거나 자동 로컬 OCR 옵션을 켜면 브라우저 내에서 글자를 판독할 수 있습니다.`
       );
     }
 
@@ -158,6 +158,8 @@
       pageCount: pdfDoc.numPages,
       scannedPages,
       hasScannedContent,
+      ocrApplied: false,
+      ocrPages: [],
       pdfDoc,
       warnings
     };
@@ -633,11 +635,171 @@
     return { width: viewport.width, height: viewport.height };
   }
 
+  async function renderPdfPageForOcr(pdfDoc, pageNumber, maxDim) {
+    const page = await pdfDoc.getPage(pageNumber);
+    const baseViewport = page.getViewport({ scale: 1.0 });
+    const limit = maxDim || 2200;
+    let scale = 2.0;
+    const maxSide = Math.max(baseViewport.width * scale, baseViewport.height * scale);
+    if (maxSide > limit && maxSide > 0) {
+      scale = (scale * limit) / maxSide;
+    }
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    return canvas;
+  }
+
+  function mapTesseractStage(status) {
+    if (!status) return 'OCR 처리 중';
+    const s = String(status).toLowerCase();
+    if (s.indexOf('loading tesseract core') >= 0) return 'OCR 엔진 로딩 중';
+    if (s.indexOf('initializing tesseract') >= 0) return 'OCR 엔진 초기화 중';
+    if (s.indexOf('loading language') >= 0) return '한글·영문 언어 데이터 다운로드 중 (최초 1회)';
+    if (s.indexOf('initializing api') >= 0) return '언어 모델 초기화 중';
+    if (s.indexOf('recognizing text') >= 0) return '문자 인식(OCR) 수행 중';
+    return status;
+  }
+
+  function rebuildPdfDocFromPages(doc) {
+    const scannedPages = [];
+    const ocrPages = [];
+    const fullParts = [];
+    for (let i = 0; i < doc.pages.length; i += 1) {
+      const p = doc.pages[i];
+      if (p.isScanned) scannedPages.push(p.pageNumber);
+      if (p.ocrApplied) ocrPages.push(p.pageNumber);
+      if (p.text) {
+        const tag = p.ocrApplied ? `[${p.pageNumber}쪽 · OCR]` : `[${p.pageNumber}쪽]`;
+        fullParts.push(`${tag}\n${p.text}`);
+      } else {
+        fullParts.push(`[${p.pageNumber}쪽] (텍스트 미감지 - 스캔 이미지 가능)`);
+      }
+    }
+    doc.text = normalizeText(fullParts.join('\n\n'));
+    doc.scannedPages = scannedPages;
+    doc.hasScannedContent = scannedPages.length > 0;
+    doc.ocrPages = ocrPages;
+    doc.ocrApplied = ocrPages.length > 0;
+
+    const warnings = [];
+    if (doc.hasScannedContent) {
+      warnings.push(
+        `총 ${doc.pageCount}쪽 중 ${scannedPages.length}쪽(${scannedPages.slice(0, 8).join(', ')}${scannedPages.length > 8 ? ' 등' : ''}쪽)에서 텍스트가 충분하지 않습니다. OCR 결과 또는 'PDF 화면(스캔 확인)'에서 직접 확인해 주세요.`
+      );
+    } else if (doc.ocrApplied) {
+      warnings.push(
+        `로컬 OCR로 ${ocrPages.length}쪽을 판독했습니다. 도장·손글씨·저해상도 숫자는 오인식이 있을 수 있으므로 주요 날짜·금액은 육안으로 최종 확인하세요.`
+      );
+    }
+    doc.warnings = warnings;
+  }
+
+  async function runOcrOnPdfDoc(doc, options) {
+    const opts = options || {};
+    if (!doc || !doc.pdfDoc) {
+      throw new Error('OCR을 실행할 수 있는 PDF 문서가 아닙니다.');
+    }
+    if (!global.Tesseract || typeof global.Tesseract.createWorker !== 'function') {
+      throw new Error('Tesseract.js OCR 라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인한 뒤 새로고침해 주세요.');
+    }
+
+    const targets = opts.forceAll
+      ? doc.pages.slice()
+      : doc.pages.filter(function (p) { return p.isScanned; });
+
+    if (!targets.length) {
+      return { processed: 0, cancelled: false, doc };
+    }
+
+    const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : function () {};
+    const shouldCancel = typeof opts.shouldCancel === 'function' ? opts.shouldCancel : function () { return false; };
+
+    let currentIdx = 0;
+    let currentPageNum = targets[0].pageNumber;
+
+    const worker = await global.Tesseract.createWorker(opts.lang || 'kor+eng', 1, {
+      logger: function (m) {
+        if (!m) return;
+        const pageProg = typeof m.progress === 'number' ? m.progress : 0;
+        const overall = Math.min(1, (currentIdx + pageProg) / targets.length);
+        onProgress({
+          fileName: doc.fileName,
+          pageIndex: currentIdx + 1,
+          totalTargetPages: targets.length,
+          pageNumber: currentPageNum,
+          stage: mapTesseractStage(m.status),
+          progress: overall
+        });
+      }
+    });
+
+    let processed = 0;
+    let cancelled = false;
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        if (shouldCancel()) {
+          cancelled = true;
+          break;
+        }
+        currentIdx = i;
+        const pageObj = targets[i];
+        currentPageNum = pageObj.pageNumber;
+        onProgress({
+          fileName: doc.fileName,
+          pageIndex: i + 1,
+          totalTargetPages: targets.length,
+          pageNumber: currentPageNum,
+          stage: '페이지 이미지 렌더링 중',
+          progress: i / targets.length
+        });
+
+        const canvas = await renderPdfPageForOcr(doc.pdfDoc, pageObj.pageNumber, opts.maxDim || 2200);
+        const result = await worker.recognize(canvas);
+        // Free canvas memory promptly
+        canvas.width = 0;
+        canvas.height = 0;
+
+        const ocrText = normalizeText((result && result.data && result.data.text) || '');
+        const charCount = getCharCount(ocrText);
+        if (charCount > 0 || opts.forceAll) {
+          pageObj.text = ocrText;
+          pageObj.charCount = charCount;
+          pageObj.ocrApplied = true;
+          pageObj.isScanned = charCount < 15;
+        } else {
+          pageObj.ocrApplied = true;
+        }
+        processed += 1;
+      }
+    } finally {
+      await worker.terminate();
+      rebuildPdfDocFromPages(doc);
+    }
+
+    onProgress({
+      fileName: doc.fileName,
+      pageIndex: processed,
+      totalTargetPages: targets.length,
+      pageNumber: currentPageNum,
+      stage: cancelled ? 'OCR 중지됨' : 'OCR 완료',
+      progress: 1
+    });
+
+    return { processed, cancelled, doc };
+  }
+
   global.BidReview.Parsers = {
     parseFile,
     parseFiles,
     createVirtualDoc,
     renderPdfPageToCanvas,
+    runOcrOnPdfDoc,
     decodeHwpParaText,
     decodeHwpSectionStream,
     normalizeText

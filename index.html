@@ -10,6 +10,7 @@
   <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/cfb@1.2.2/dist/cfb.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
   <!-- 앱 모듈 (file:// 및 정적 호스팅 호환 classic scripts) -->
   <script defer src="js/parsers.js"></script>
   <script defer src="js/criteria-extractor.js"></script>
@@ -68,10 +69,28 @@
 
     <!-- 안내 배너 -->
     <div class="info-banner no-print">
-      <div>
-        <strong>지원 형식:</strong> <code>.hwp</code>(한글 5.0), <code>.hwpx</code>, <code>.pdf</code>(텍스트 기반), <code>.txt</code>
+      <div class="info-banner-text">
+        <strong>지원 형식:</strong> <code>.hwp</code>(한글 5.0), <code>.hwpx</code>, <code>.pdf</code>(텍스트·사전 OCR PDF 및 스캔 이미지 PDF), <code>.txt</code>
         <span class="dot-sep">·</span>
-        <span class="muted-note">스캔 이미지 PDF(사업자등록증·인감증명서 등)는 텍스트 자동 판독이 불가하므로 내장 <strong>스캔 뷰어</strong>로 육안 확인하세요.</span>
+        <span class="muted-note">스캔 이미지 PDF(사업자등록증·인감증명서 등)는 내장 <strong>로컬 OCR(한글+영문)</strong>으로 브라우저 안에서 직접 글자를 판독합니다.</span>
+      </div>
+      <label class="ocr-toggle">
+        <input type="checkbox" id="chkAutoOcr" checked>
+        <span>스캔 PDF 업로드 시 자동 로컬 OCR 실행 (한글+영문 · 브라우저 내 처리)</span>
+      </label>
+    </div>
+
+    <!-- 글로벌 OCR 진행 상태 바 -->
+    <div id="ocrProgressBar" class="ocr-progress-bar no-print" hidden>
+      <div class="ocr-progress-head">
+        <strong id="ocrStatusText">로컬 OCR 준비 중...</strong>
+        <div class="ocr-progress-right">
+          <span id="ocrPercentText">0%</span>
+          <button type="button" id="btnCancelOcr" class="btn btn-outline btn-xs">OCR 중지</button>
+        </div>
+      </div>
+      <div class="progress-bar">
+        <div class="progress-fill ocr-fill" id="ocrProgressFill" style="width:0%"></div>
       </div>
     </div>
 
@@ -140,10 +159,16 @@
           <p class="muted-note">위에서 공고문 파일을 올리거나 오른쪽 상단 <strong>샘플 데이터 체험</strong> 버튼을 눌러보세요.</p>
         </div>
         <div id="noticeCriteriaContent" hidden>
+          <div class="meta-hint muted-note">※ 미감지되거나 수정이 필요한 항목은 칸을 클릭해 직접 입력·수정할 수 있습니다. (즉시 검토 기준에 반영됩니다)</div>
           <div class="meta-grid" id="noticeMetaGrid"></div>
 
+          <details id="noticeOtherSectionBox" class="callout callout-info">
+            <summary id="noticeOtherSectionSummary" class="section-preview-summary">공고문 내 [기타서류] 항목 원문 영역 확인</summary>
+            <pre id="noticeOtherSectionText" class="section-preview-pre"></pre>
+          </details>
+
           <div id="noticeQualRulesBox" class="callout callout-info" hidden>
-            <h4>입찰참가자격 주요 조항 발췌</h4>
+            <h4>입찰참가자격 주요 조항 발췌 (참고용 · 기타서류 검토 대상 아님)</h4>
             <div id="noticeIndustryCodes" class="chip-row"></div>
             <ul id="noticeQualRulesList" class="compact-list"></ul>
           </div>
@@ -271,22 +296,26 @@
       <!-- 결과 요약 KPI -->
       <div id="resultsDashboard" hidden>
         <div class="kpi-grid">
-          <div class="kpi-card">
+          <button type="button" class="kpi-card is-selected" data-kpi-filter="all">
             <span class="kpi-label">전체 검토 항목</span>
             <strong class="kpi-value" id="kpiTotal">0</strong>
-          </div>
-          <div class="kpi-card kpi-pass">
+            <span class="kpi-hint">클릭하여 필터</span>
+          </button>
+          <button type="button" class="kpi-card kpi-pass" data-kpi-filter="pass">
             <span class="kpi-label">적합 (통과)</span>
             <strong class="kpi-value" id="kpiPass">0</strong>
-          </div>
-          <div class="kpi-card kpi-fail">
+            <span class="kpi-hint">클릭하여 필터</span>
+          </button>
+          <button type="button" class="kpi-card kpi-fail" data-kpi-filter="fail">
             <span class="kpi-label">부적합 (어긋남)</span>
             <strong class="kpi-value" id="kpiFail">0</strong>
-          </div>
-          <div class="kpi-card kpi-warn">
+            <span class="kpi-hint">클릭하여 필터</span>
+          </button>
+          <button type="button" class="kpi-card kpi-warn" data-kpi-filter="warn">
             <span class="kpi-label">확인필요 (스캔/수동)</span>
             <strong class="kpi-value" id="kpiWarn">0</strong>
-          </div>
+            <span class="kpi-hint">클릭하여 필터</span>
+          </button>
         </div>
 
         <div class="progress-wrap">
@@ -310,13 +339,34 @@
 
         <!-- 결과 상세 탭 -->
         <div class="tabs no-print">
-          <button type="button" class="tab-btn is-active" data-result-tab="other">기타서류 검토 결과</button>
+          <button type="button" class="tab-btn is-active" data-result-tab="all">전체 검토 항목</button>
+          <button type="button" class="tab-btn" data-result-tab="other">기타서류 검토 결과</button>
           <button type="button" class="tab-btn" data-result-tab="quant">정량제안서 검토 결과</button>
           <button type="button" class="tab-btn" data-result-tab="viewer">원문 & 스캔 뷰어</button>
         </div>
 
+        <!-- 전체 통합 결과 (KPI 카드 클릭 필터 연동) -->
+        <div id="resultAllPane" class="tab-pane is-active">
+          <div id="kpiActiveBanner" class="kpi-active-banner no-print" hidden>
+            <span id="kpiActiveText"></span>
+            <button type="button" id="btnClearKpiFilter" class="btn btn-outline btn-xs">전체 보기</button>
+          </div>
+          <div class="filter-bar no-print" id="allFilterBar">
+            <span class="filter-label">상태:</span>
+            <button type="button" class="chip-btn is-active" data-all-status="all">전체</button>
+            <button type="button" class="chip-btn" data-all-status="pass">적합</button>
+            <button type="button" class="chip-btn" data-all-status="fail">부적합</button>
+            <button type="button" class="chip-btn" data-all-status="warn">확인필요</button>
+            <span class="filter-label sep">서류:</span>
+            <button type="button" class="chip-btn is-active" data-all-scope="all">전체</button>
+            <button type="button" class="chip-btn" data-all-scope="other">기타서류</button>
+            <button type="button" class="chip-btn" data-all-scope="quant">정량제안서</button>
+          </div>
+          <div id="allResultsTable"></div>
+        </div>
+
         <!-- 기타서류 결과 -->
-        <div id="resultOtherPane" class="tab-pane is-active">
+        <div id="resultOtherPane" class="tab-pane">
           <div class="filter-bar no-print" id="otherFilterBar">
             <span class="filter-label">상태:</span>
             <button type="button" class="chip-btn is-active" data-other-status="all">전체</button>
@@ -362,6 +412,7 @@
             <button type="button" id="btnViewerNext" class="btn btn-outline btn-sm">다음 쪽 ▶</button>
             <button type="button" id="btnViewerModeText" class="chip-btn is-active">추출 텍스트</button>
             <button type="button" id="btnViewerModeCanvas" class="chip-btn">PDF 화면(스캔 확인)</button>
+            <button type="button" id="btnViewerRunOcr" class="btn btn-primary btn-xs" hidden>🔍 이 PDF 스캔 OCR 실행</button>
           </div>
           <div id="viewerWarning" class="callout callout-warn" hidden></div>
           <div id="viewerTextWrap" class="viewer-text-wrap">

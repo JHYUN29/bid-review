@@ -367,27 +367,156 @@
     }
   ];
 
+  const META_LABEL_BOUNDARY_RE = /(?:[ \t]{2,}|\s*\|\s*|\s+)(?=(?:공\s*고\s*번\s*호|공\s*고\s*명|사\s*업\s*명|용\s*역\s*명|과\s*업\s*명|건\s*명|수\s*요\s*기\s*관|발\s*주\s*기\s*관|공\s*고\s*기\s*관|주\s*관\s*기\s*관|발\s*주\s*처|수\s*요\s*처|공\s*고\s*일\s*자?|입\s*찰\s*공\s*고\s*일|제\s*출\s*마\s*감|입\s*찰\s*마\s*감|마\s*감\s*일\s*시|제\s*출\s*기\s*한|접\s*수\s*기\s*한|제\s*출\s*일\s*시|사\s*업\s*예\s*산|추\s*정\s*가\s*격|기\s*초\s*금\s*액|사\s*업\s*비|예\s*산\s*액|사\s*업\s*기\s*간|용\s*역\s*기\s*간|계\s*약\s*방\s*법|낙\s*찰\s*자\s*결\s*정|입\s*찰\s*방\s*식|공\s*동\s*수\s*급)\s*[:：|]?)/;
+
+  const NEXT_LINE_IS_LABEL_RE = /^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[■□●○▪▫◆◇▶▷\-·*]|\|)?\s*(?:공\s*고\s*번\s*호|공\s*고\s*명|사\s*업\s*명|용\s*역\s*명|과\s*업\s*명|건\s*명|수\s*요\s*기\s*관|발\s*주\s*기\s*관|공\s*고\s*기\s*관|주\s*관\s*기\s*관|발\s*주\s*처|수\s*요\s*처|공\s*고\s*일|제\s*출\s*마\s*감|입\s*찰\s*마\s*감|마\s*감\s*일\s*시|제\s*출\s*기\s*한|접\s*수\s*기\s*한|사\s*업\s*예\s*산|추\s*정\s*가\s*격|기\s*초\s*금\s*액|계\s*약\s*방\s*법|낙\s*찰\s*자\s*결\s*정|입\s*찰\s*방\s*식|공\s*동\s*수\s*급)\b/;
+
+  function cleanFieldValue(raw, maxLen) {
+    if (!raw) return '';
+    let val = String(raw).split(META_LABEL_BOUNDARY_RE)[0];
+    val = val.split('|')[0];
+    val = normalizeSpace(val).replace(/^[:"'：\-–—·\s]+|[:"'：\-–—·\s]+$/g, '');
+    if (maxLen && val.length > maxLen) val = val.slice(0, maxLen).trim();
+    return val;
+  }
+
+  function extractFieldValue(text, labelSources, options) {
+    const opts = options || {};
+    const requireDate = !!opts.requireDate;
+    const minLen = opts.minLen || 2;
+    const maxLen = opts.maxLen || 95;
+    const dateCheckRe = /20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}/;
+
+    // 1. Same-line match (colon, pipe, or horizontal spaces)
+    for (let i = 0; i < labelSources.length; i += 1) {
+      const label = labelSources[i];
+      const sameLineRe = new RegExp(
+        '(?:^|\\n)[ \\t]*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷\\-·*]|\\|)?[ \\t]*' +
+        '(?:' + label + ')[ \\t]*(?:[:：\\|]|\\t|[ ]{1,})[ \\t]*([^\\n]{' + minLen + ',130})',
+        'i'
+      );
+      const m = text.match(sameLineRe);
+      if (m && m[1]) {
+        const val = cleanFieldValue(m[1], maxLen);
+        if (val.length >= minLen && (!requireDate || dateCheckRe.test(val))) {
+          return val;
+        }
+      }
+      // Also support inline mid-line label with explicit colon or pipe (e.g. "A | 사업명: B")
+      const inlineColonRe = new RegExp('(?:' + label + ')[ \\t]*[:：\\|][ \\t]*([^\\n]{' + minLen + ',130})', 'i');
+      const m2 = text.match(inlineColonRe);
+      if (m2 && m2[1]) {
+        const val = cleanFieldValue(m2[1], maxLen);
+        if (val.length >= minLen && (!requireDate || dateCheckRe.test(val))) {
+          return val;
+        }
+      }
+    }
+
+    // 2. Wrapped next-line match (common when PDF table cell puts label and value on separate lines)
+    const lines = text.split('\n');
+    for (let i = 0; i < labelSources.length; i += 1) {
+      const labelRe = new RegExp(
+        '^\\s*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷\\-·*]|\\|)?\\s*(?:' + labelSources[i] + ')\\s*[:：\\|]?\\s*$',
+        'i'
+      );
+      for (let li = 0; li < lines.length - 1; li += 1) {
+        if (!labelRe.test(lines[li])) continue;
+        // Look ahead up to 2 lines (skip blank)
+        for (let k = li + 1; k <= Math.min(li + 2, lines.length - 1); k += 1) {
+          const nextLine = lines[k].trim();
+          if (!nextLine) continue;
+          if (NEXT_LINE_IS_LABEL_RE.test(nextLine)) break;
+          const val = cleanFieldValue(nextLine, maxLen);
+          if (val.length >= minLen && (!requireDate || dateCheckRe.test(val))) {
+            return val;
+          }
+          break;
+        }
+      }
+    }
+    return '';
+  }
+
   function extractNoticeMetadata(text) {
     const noticeNumber = firstMatchGroup(text, [
-      /공\s*고\s*번\s*호\s*[:：\s]*([A-Za-z0-9제\-_]+호?(?:\s*-\s*[A-Za-z0-9]+)*)/,
-      /(R\d{2}[A-Z]{2}\d{6,10}(?:-\d{2,3})?)/,
+      /공\s*고\s*번\s*호\s*[:：\|\s]*([A-Za-z0-9제\-_]+호?(?:\s*-\s*[A-Za-z0-9]+)*)/,
+      /(R\d{2}[A-Z]{2}\d{6,10}(?:\s*-\s*\d{2,3})?)/,
       /(제\s*20\d{2}\s*-\s*\d{1,5}\s*호)/,
       /(20\d{4,6}\s*-\s*\d{2,6}\s*-\s*\d{2})/
     ]);
 
-    const projectName = firstMatchGroup(text, [
-      /(?:공\s*고\s*명|사\s*업\s*명|용\s*역\s*명|입\s*찰\s*건\s*명|건\s*명)\s*[:：]\s*([^\n]{3,90})/,
-      /(?:공\s*고\s*명|사\s*업\s*명|용\s*역\s*명)\s+([^\n]{4,90})/
-    ]);
+    let projectName = extractFieldValue(text, [
+      '공\\s*고\\s*명',
+      '사\\s*업\\s*명',
+      '용\\s*역\\s*명',
+      '입\\s*찰\\s*건\\s*명',
+      '계\\s*약\\s*건\\s*명',
+      '과\\s*업\\s*명',
+      '건\\s*명',
+      '공\\s*사\\s*명',
+      '물\\s*품\\s*명',
+      '품\\s*명'
+    ], { minLen: 3, maxLen: 95 });
 
-    const agency = firstMatchGroup(text, [
-      /(?:수\s*요\s*기\s*관|발\s*주\s*기\s*관|공\s*고\s*기\s*관|주\s*관\s*기\s*관)\s*[:：]\s*([^\n]{2,50})/,
-      /(?:수\s*요\s*기\s*관|발\s*주\s*기\s*관)\s+([^\n]{2,50})/
-    ]);
+    if (!projectName) {
+      const topSlice = text.slice(0, 1000);
+      const quoted = topSlice.match(/[「『“"]([^」』”"\n]{4,80}(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅|시스템|플랫폼)[^」』”"\n]{0,30})[」』”"]/);
+      if (quoted && quoted[1]) {
+        projectName = normalizeSpace(quoted[1]);
+      } else {
+        const topLines = topSlice.split('\n').map(function (l) { return normalizeSpace(l); });
+        const candidateLine = topLines.find(function (l) {
+          if (l.length < 6 || l.length > 80) return false;
+          if (/^(?:입\s*찰\s*공\s*고|용\s*역\s*입\s*찰\s*공\s*고|공\s*고\s*문|공\s*고|제\s*안\s*요\s*청)/.test(l)) return false;
+          if (/^(?:\d+[.\)]|[가-하]\.)/.test(l)) return false;
+          return /(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅)$/.test(l);
+        });
+        if (candidateLine) projectName = candidateLine;
+      }
+    }
 
-    const noticeDateRaw = firstMatchGroup(text, [
-      /(?:공\s*고\s*일\s*자|공\s*고\s*일|입\s*찰\s*공\s*고\s*일)\s*[:：\s]*([^\n]{6,25})/
-    ]);
+    let agency = extractFieldValue(text, [
+      '수\\s*요\\s*기\\s*관',
+      '발\\s*주\\s*기\\s*관',
+      '공\\s*고\\s*기\\s*관',
+      '주\\s*관\\s*기\\s*관',
+      '발\\s*주\\s*처',
+      '수\\s*요\\s*처',
+      '시\\s*행\\s*기\\s*관',
+      '계\\s*약\\s*기\\s*관',
+      '발\\s*주\\s*부\\s*서'
+    ], { minLen: 2, maxLen: 55 });
+
+    if (!agency) {
+      const topHeaderAgency = text.slice(0, 600).match(/([가-힣A-Za-z0-9()·]{2,25})\s*(?:입찰\s*)?공고\s*제?\s*20\d{2}/);
+      if (topHeaderAgency && topHeaderAgency[1] && !/^(?:용역|물품|공사|일반|제한|긴급|재)$/.test(topHeaderAgency[1])) {
+        agency = normalizeSpace(topHeaderAgency[1]);
+      }
+    }
+    if (!agency) {
+      const tailSlice = text.slice(Math.max(0, text.length - 700));
+      const signer = tailSlice.match(/([가-힣]{2,22}(?:원장|청장|시장|구청장|군수|도지사|총장|이사장|사장|본부장|계약담당관|재무관|분임재무관))/);
+      if (signer && signer[1]) {
+        agency = normalizeSpace(signer[1]).replace(/(?:원장|청장|시장|구청장|군수|도지사|총장|이사장|사장|본부장|계약담당관|재무관|분임재무관)$/, function (suf) {
+          if (/원장$/.test(suf)) return '원';
+          if (/청장$/.test(suf)) return '청';
+          if (/이사장$|사장$|본부장$|계약담당관$|재무관$|분임재무관$/.test(suf)) return '';
+          if (/시장$/.test(suf)) return '시';
+          if (/구청장$/.test(suf)) return '구';
+          if (/군수$/.test(suf)) return '군';
+          if (/도지사$/.test(suf)) return '도';
+          if (/총장$/.test(suf)) return '대학교';
+          return '';
+        }).trim() || normalizeSpace(signer[1]);
+      }
+    }
+
+    const noticeDateRaw = extractFieldValue(text, [
+      '공\\s*고\\s*일\\s*자',
+      '공\\s*고\\s*일',
+      '입\\s*찰\\s*공\\s*고\\s*일'
+    ], { minLen: 6, maxLen: 30, requireDate: true });
     let noticeDate = parseKoreanDate(noticeDateRaw);
     if (!noticeDate) {
       // Fallback: look near end of document for standalone signing date like "2026년 12월 10일"
@@ -402,17 +531,59 @@
       }
     }
 
-    const deadline = firstMatchGroup(text, [
-      /(?:제\s*출\s*마\s*감\s*일\s*시|입\s*찰\s*마\s*감\s*일\s*시|제\s*출\s*기\s*한|마\s*감\s*일\s*시|접\s*수\s*기\s*한)\s*[:：]\s*([^\n]{6,50})/
-    ]);
+    let deadline = extractFieldValue(text, [
+      '제\\s*출\\s*마\\s*감\\s*일\\s*시',
+      '입\\s*찰\\s*마\\s*감\\s*일\\s*시',
+      '전\\s*자\\s*입\\s*찰\\s*서\\s*마\\s*감\\s*일\\s*시',
+      '입\\s*찰\\s*서\\s*제\\s*출\\s*마\\s*감(?:\\s*일\\s*시)?',
+      '제\\s*안\\s*서\\s*제\\s*출\\s*마\\s*감(?:\\s*일\\s*시)?',
+      '제\\s*안\\s*서\\s*제\\s*출\\s*(?:일\\s*시|기\\s*간|기\\s*한)',
+      '입\\s*찰\\s*서\\s*제\\s*출\\s*(?:일\\s*시|기\\s*간|기\\s*한)',
+      '입\\s*찰\\s*참\\s*가\\s*(?:등\\s*록|신\\s*청)\\s*마\\s*감(?:\\s*일\\s*시)?',
+      '서\\s*류\\s*제\\s*출\\s*(?:마\\s*감|일\\s*시|기\\s*간|기\\s*한)',
+      '제\\s*출\\s*기\\s*한',
+      '마\\s*감\\s*일\\s*시',
+      '접\\s*수\\s*마\\s*감(?:\\s*일\\s*시)?',
+      '접\\s*수\\s*기\\s*한',
+      '접\\s*수\\s*기\\s*간',
+      '제\\s*출\\s*일\\s*시',
+      '제\\s*출\\s*기\\s*간',
+      '마\\s*감\\s*일'
+    ], { minLen: 6, maxLen: 60, requireDate: true });
 
-    const budget = firstMatchGroup(text, [
-      /(?:사\s*업\s*예\s*산|추\s*정\s*가\s*격|기\s*초\s*금\s*액|사\s*업\s*비|예\s*산\s*액)\s*[:：]\s*([^\n]{3,45})/
-    ]);
+    if (!deadline) {
+      const deadlineLines = text.split('\n');
+      for (let i = 0; i < deadlineLines.length; i += 1) {
+        const l = normalizeSpace(deadlineLines[i]);
+        if (/(?:마감|제출|접수)/.test(l) && /20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}/.test(l) && /\d{1,2}\s*[:시]\s*\d{0,2}/.test(l)) {
+          const dm = l.match(/(20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}[^\n]{0,35})/);
+          if (dm && dm[1]) {
+            deadline = cleanFieldValue(dm[1], 55);
+            break;
+          }
+        }
+      }
+    }
 
-    const contractMethod = firstMatchGroup(text, [
-      /(?:계\s*약\s*방\s*법|낙\s*찰\s*자\s*결\s*정\s*방\s*법|입\s*찰\s*방\s*식)\s*[:：]\s*([^\n]{3,60})/
-    ]);
+    const budget = extractFieldValue(text, [
+      '사\\s*업\\s*예\\s*산',
+      '추\\s*정\\s*가\\s*격',
+      '기\\s*초\\s*금\\s*액',
+      '사\\s*업\\s*비',
+      '예\\s*산\\s*액',
+      '배\\s*정\\s*예\\s*산'
+    ], { minLen: 3, maxLen: 50 });
+
+    let contractMethod = extractFieldValue(text, [
+      '계\\s*약\\s*방\\s*법',
+      '낙\\s*찰\\s*자\\s*결\\s*정\\s*방\\s*법',
+      '입\\s*찰\\s*방\\s*식'
+    ], { minLen: 3, maxLen: 65 });
+
+    if (!contractMethod) {
+      const cmMatch = text.match(/(?:제한경쟁입찰|일반경쟁입찰|지명경쟁입찰|수의계약)(?:\s*\([^)\n]{2,25}\))?|협상에\s*의한\s*계약|적격심사|총액입찰/);
+      if (cmMatch) contractMethod = normalizeSpace(cmMatch[0]);
+    }
 
     let jointVentureAllowed = '미명시';
     if (/공동수급.*(?:불허|불가|허용하지\s*않)/.test(text)) jointVentureAllowed = '불가 (단독이행)';
@@ -444,6 +615,108 @@
     return codes;
   }
 
+  const MAJOR_SECTION_STOP_RE = /^\s*(?:\d+\.|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]\.|제\s*\d+\s*조)\s+\S/;
+  const PEER_LETTER_STOP_RE = /^\s*[가-하]\.\s*\S/;
+  const NON_OTHER_DOCS_HEADING_RE = /^\s*(?:[가-하]\.|[①-⑮]|\(\d+\)|\d+[.\)]|[■□●○▪▫◆◇▶▷\-·*]|\|)?\s*(?:정량(?:적)?\s*(?:제안서|평가(?:자료|서류))|정성(?:적)?\s*(?:제안서|평가(?:자료|서류))|기술\s*제안서|가격\s*(?:제안서|입찰서)|발표\s*자료|제안서\s*(?:작성|평가|제출\s*방법|효력)|입찰\s*참가\s*자격|입찰\s*보증금|입찰의?\s*무효|협상\s*(?:대상자|절차|기준)|낙찰자\s*결정|계약\s*체결|청렴\s*계약|유의\s*사항|제출\s*(?:방법|장소|처)|문\s*의\s*처|기타\s*(?:사항|안내))(?:\s|$|[:：\|\(\[])/;
+
+  function sliceLinesFromHeading(lines, startIdx, startedWithLetter, excludeSubBlocks) {
+    const collected = [lines[startIdx]];
+    let totalLen = lines[startIdx].length;
+    let skippingNestedProposal = false;
+
+    for (let i = startIdx + 1; i < lines.length; i += 1) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (totalLen > 120 && skippingNestedProposal) {
+          skippingNestedProposal = false;
+        }
+        collected.push(line);
+        totalLen += line.length + 1;
+        continue;
+      }
+
+      if (MAJOR_SECTION_STOP_RE.test(trimmed)) break;
+      if (startedWithLetter && PEER_LETTER_STOP_RE.test(trimmed)) break;
+      if (NON_OTHER_DOCS_HEADING_RE.test(trimmed)) {
+        if (excludeSubBlocks && /(?:정량|정성|기술\s*제안서|가격\s*(?:제안서|입찰서)|발표\s*자료)/.test(trimmed)) {
+          skippingNestedProposal = true;
+          continue;
+        }
+        break;
+      }
+      if (skippingNestedProposal) {
+        if (/^\s*(?:[가-하]\.|[①-⑮]|\d+[.\)])\s*(?:기타\s*(?:제출\s*)?서류|입찰\s*참가)/.test(trimmed)) {
+          skippingNestedProposal = false;
+        } else {
+          continue;
+        }
+      }
+
+      collected.push(line);
+      totalLen += line.length + 1;
+      if (totalLen >= 2000) break;
+    }
+
+    return collected.join('\n').trim();
+  }
+
+  function extractOtherDocsSection(text) {
+    if (!text) return { found: false, mode: 'not_found', title: '', text: '' };
+    const lines = text.split('\n');
+
+    // Priority 1: Explicit "기타서류" / "기타 제출서류" heading or table-row label
+    const explicitStartRe = /^\s*(?:[가-하]\.|[①-⑮]|\(\d+\)|\d+[.\)]|[■□●○▪▫◆◇▶▷\-·*]|\|)?\s*기\s*타\s*(?:제\s*출\s*)?서\s*류(?:\s|$|[:：\|\(\[])/;
+    const explicitInHeadingRe = /^\s*(?:\d+[.\)]|[가-하]\.|[■□●○])\s*(?:제출|구비)\s*서류\s*[\(\[]?[^\n\)\]]*기\s*타\s*(?:제\s*출\s*)?서\s*류/;
+    const proseSkipRe = /기타\s*(?:제출\s*)?서류(?:는|를|의|에\s*대한|제출\s*시\s*유의|반환|보관|미제출|누락)/;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) continue;
+      if (proseSkipRe.test(trimmed) && !explicitStartRe.test(trimmed) && !explicitInHeadingRe.test(trimmed)) continue;
+
+      if (explicitStartRe.test(trimmed) || explicitInHeadingRe.test(trimmed)) {
+        const startedWithLetter = /^\s*[가-하]\./.test(trimmed);
+        const sliced = sliceLinesFromHeading(lines, i, startedWithLetter, false);
+        // Strip prose warning line if it only contained a passing sentence
+        if (sliced.length >= 10) {
+          return {
+            found: true,
+            mode: 'other_docs_explicit',
+            title: normalizeSpace(trimmed).slice(0, 80),
+            text: sliced
+          };
+        }
+      }
+    }
+
+    // Priority 2: Fallback ONLY when 공고문 has no explicit "기타서류" heading
+    const fallbackPatterns = [
+      /^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[■□●○\-·*]|\|)?\s*입찰\s*참가\s*(?:신청|등록)?\s*서류(?:\s|$|[:：\|\(\[])/,
+      /^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[■□●○\-·*]|\|)?\s*(?:제\s*출|구\s*비)\s*서\s*류(?:\s|$|[:：\|\(\[])/
+    ];
+    for (let p = 0; p < fallbackPatterns.length; p += 1) {
+      for (let i = 0; i < lines.length; i += 1) {
+        const trimmed = lines[i].trim();
+        if (!trimmed) continue;
+        if (fallbackPatterns[p].test(trimmed)) {
+          const startedWithLetter = /^\s*[가-하]\./.test(trimmed);
+          const sliced = sliceLinesFromHeading(lines, i, startedWithLetter, true);
+          if (sliced.length >= 10) {
+            return {
+              found: true,
+              mode: 'fallback_submit_docs',
+              title: normalizeSpace(trimmed).slice(0, 80),
+              text: sliced
+            };
+          }
+        }
+      }
+    }
+
+    return { found: false, mode: 'not_found', title: '', text: '' };
+  }
+
   function extractDynamicDocMentions(docSection, existingItems) {
     if (!docSection) return [];
     const existingNames = existingItems.map(function (it) { return it.name; }).join(' ') + ' ' +
@@ -451,19 +724,18 @@
 
     const dynamic = [];
     const seen = new Set();
-    const re = /([가-힣A-Za-z0-9·]{2,14}(?:등록증|신고확인서|확인증명서|확인서|증명서|각서))/g;
+    const re = /([가-힣A-Za-z0-9·]{2,14}(?:등록증|신고확인서|확인증명서|확인서|증명서|각서|서약서|확약서|동의서|신청서))/g;
     let m;
-    const stopWords = new Set(['신고확인서', '확인증명서', '확인서', '증명서', '등록증', '각서', '자격확인서', '관련서류', '제출서류', '구비서류', '기타증명서', '해당확인서', '발급확인서']);
+    const stopWords = new Set(['신고확인서', '확인증명서', '확인서', '증명서', '등록증', '각서', '서약서', '확약서', '동의서', '신청서', '자격확인서', '관련서류', '제출서류', '구비서류', '기타증명서', '해당확인서', '발급확인서']);
 
     while ((m = re.exec(docSection)) !== null) {
       const name = m[1].replace(/^(?:및|또는|등|기타|각)\s*/, '').trim();
       if (name.length < 4 || stopWords.has(name) || seen.has(name)) continue;
       if (existingNames.indexOf(name) >= 0) continue;
-      // Avoid generic words like "참가자격확인서" already covered
-      if (/^(법인|개인|인감|사업자|중소기업|소상공인|재직|납세|완납|직접생산|청렴|보안)/.test(name)) continue;
+      if (/^(법인|개인|인감|사업자|중소기업|소상공인|재직|납세|완납|직접생산|청렴|보안|입찰참가)/.test(name)) continue;
       seen.add(name);
       const snippet = extractSnippet(docSection, m.index, 80);
-      const attrs = detectDocumentAttributes(snippet, docSection);
+      const attrs = detectDocumentAttributes(extractLineAt(docSection, m.index) || snippet, docSection);
       dynamic.push({
         id: makeId('notice_dyn'),
         key: `dyn_${name}`,
@@ -476,13 +748,13 @@
         validityMonths: attrs.validityMonths,
         requiresOriginalStamp: attrs.requiresOriginalStamp,
         requiresSeal: attrs.requiresSeal,
-        conditionNote: '공고문 제출서류 문구에서 자동 감지된 추가 서류',
+        conditionNote: '공고문 기타서류 항목에서 자동 감지된 추가 서류',
         evidence: snippet,
         keywords: [name],
         signatures: [name]
       });
     }
-    return dynamic.slice(0, 6);
+    return dynamic.slice(0, 8);
   }
 
   function extractQualificationRules(text) {
@@ -500,78 +772,76 @@
   function extractNoticeCriteria(docs) {
     const text = combineDocsText(docs);
     const metadata = extractNoticeMetadata(text);
-    const docSection = extractSectionSlice(text, [
-      /(?:\d+[.\)]?\s*)?(?:제출|구비|참가등록)\s*서류/,
-      /입찰\s*참가\s*신청\s*서류/,
-      /기타\s*서류/
-    ], 3500);
+    const otherDocsSection = extractOtherDocsSection(text);
+    const docSection = otherDocsSection.found ? otherDocsSection.text : '';
 
-    // Check global validity phrase in doc section or whole text (e.g., "공고일 기준 3개월 이내 발급")
+    // Check global validity phrase strictly within the 기타서류 section
     let globalValidityMonths = null;
-    const globalValidityMatch = (docSection || text).match(/(?:공고일\s*기준|발급일\s*기준|최근)\s*(\d{1,2})\s*개월\s*이내/);
-    if (globalValidityMatch) {
-      globalValidityMonths = parseInt(globalValidityMatch[1], 10);
+    if (docSection) {
+      const globalValidityMatch = docSection.match(/(?:공고일\s*기준|발급일\s*기준|최근)\s*(\d{1,2})\s*개월\s*이내/);
+      if (globalValidityMatch) {
+        globalValidityMonths = parseInt(globalValidityMatch[1], 10);
+      }
     }
 
     const items = [];
-    const sourceForSearch = docSection ? docSection + '\n' + text : text;
+    // STRICT: Only match documents actually listed inside the isolated 기타서류 section!
+    // Never fall back to the full 공고문 text (to avoid pulling 정량제안서/입찰참가자격/청렴계약 docs).
+    if (docSection) {
+      for (let i = 0; i < NOTICE_DOC_TEMPLATES.length; i += 1) {
+        const tpl = NOTICE_DOC_TEMPLATES[i];
+        if (tpl.key === 'power_of_attorney_seal') continue;
 
-    for (let i = 0; i < NOTICE_DOC_TEMPLATES.length; i += 1) {
-      const tpl = NOTICE_DOC_TEMPLATES[i];
-      if (tpl.key === 'power_of_attorney_seal') continue; // avoid overly generic fallback item
+        const hit = findFirstKeyword(docSection, tpl.keywords);
+        if (!hit) continue;
 
-      const hit = findFirstKeyword(docSection || '', tpl.keywords) || findFirstKeyword(sourceForSearch, tpl.keywords);
-      const detected = !!hit;
-
-      // Include detected items, plus always-recommended core basic 6 items so user can verify/toggle
-      if (!detected && !tpl.alwaysRecommended) continue;
-
-      const evidence = hit ? hit.snippet : '';
-      const attrSource = hit ? (hit.line || evidence) : '';
-      const attrs = detectDocumentAttributes(attrSource, docSection);
-      let validityMonths = attrs.validityMonths;
-      if (validityMonths == null && tpl.defaultValidityCheck && detected && globalValidityMonths) {
-        validityMonths = globalValidityMonths;
-      }
-
-      let required = tpl.defaultRequired;
-      if (detected && evidence) {
-        if (/대리인|위임|해당\s*시|사용인감\s*사용\s*시|공동수급\s*시|경우/.test(evidence) && tpl.group !== 'basic') {
-          required = '조건부';
-        } else if (/대리인.*(?:위임장|재직증명서|신분증|4대보험)/.test(docSection || text) && tpl.group === 'agent') {
-          required = '조건부';
+        const evidence = hit.snippet;
+        const attrSource = hit.line || evidence;
+        const attrs = detectDocumentAttributes(attrSource, docSection);
+        let validityMonths = attrs.validityMonths;
+        if (validityMonths == null && tpl.defaultValidityCheck && globalValidityMonths) {
+          validityMonths = globalValidityMonths;
         }
+
+        let required = tpl.defaultRequired;
+        if (evidence) {
+          if (/대리인|위임|해당\s*시|사용인감\s*사용\s*시|공동수급\s*시|경우/.test(evidence) && tpl.group !== 'basic') {
+            required = '조건부';
+          } else if (/대리인.*(?:위임장|재직증명서|신분증|4대보험)/.test(docSection) && tpl.group === 'agent') {
+            required = '조건부';
+          }
+        }
+
+        const conditionParts = [];
+        if (validityMonths) conditionParts.push(`공고일 기준 ${validityMonths}개월 이내 발급`);
+        if (attrs.copies) conditionParts.push(`${attrs.copies} 제출`);
+        if (attrs.requiresOriginalStamp) conditionParts.push('사본 원본대조필');
+        if (attrs.requiresSeal) conditionParts.push('인감 날인');
+        if (!conditionParts.length && tpl.noteHint) conditionParts.push(tpl.noteHint);
+
+        items.push({
+          id: makeId('notice'),
+          key: tpl.key,
+          name: tpl.name,
+          group: tpl.group,
+          required,
+          detectedInNotice: true,
+          enabled: true,
+          copies: attrs.copies || '',
+          validityMonths: validityMonths || null,
+          requiresOriginalStamp: attrs.requiresOriginalStamp,
+          requiresSeal: attrs.requiresSeal,
+          conditionNote: conditionParts.join(' · '),
+          evidence: evidence,
+          keywords: tpl.keywords.slice(),
+          signatures: tpl.signatures.slice()
+        });
       }
 
-      const conditionParts = [];
-      if (validityMonths) conditionParts.push(`공고일 기준 ${validityMonths}개월 이내 발급`);
-      if (attrs.copies) conditionParts.push(`${attrs.copies} 제출`);
-      if (attrs.requiresOriginalStamp) conditionParts.push('사본 원본대조필');
-      if (attrs.requiresSeal) conditionParts.push('인감 날인');
-      if (!conditionParts.length && tpl.noteHint) conditionParts.push(tpl.noteHint);
-
-      items.push({
-        id: makeId('notice'),
-        key: tpl.key,
-        name: tpl.name,
-        group: tpl.group,
-        required,
-        detectedInNotice: detected,
-        enabled: detected || tpl.group === 'basic',
-        copies: attrs.copies || '',
-        validityMonths: validityMonths || null,
-        requiresOriginalStamp: attrs.requiresOriginalStamp,
-        requiresSeal: attrs.requiresSeal,
-        conditionNote: conditionParts.join(' · '),
-        evidence: evidence || (detected ? '' : '공고문 내 명시 키워드 미감지 (기본 권고 항목)'),
-        keywords: tpl.keywords.slice(),
-        signatures: tpl.signatures.slice()
-      });
-    }
-
-    const dynamicItems = extractDynamicDocMentions(docSection, items);
-    for (let i = 0; i < dynamicItems.length; i += 1) {
-      items.push(dynamicItems[i]);
+      const dynamicItems = extractDynamicDocMentions(docSection, items);
+      for (let i = 0; i < dynamicItems.length; i += 1) {
+        items.push(dynamicItems[i]);
+      }
     }
 
     const industryCodes = extractIndustryCodes(text);
@@ -582,6 +852,7 @@
       extractedAt: new Date().toISOString(),
       metadata,
       items,
+      otherDocsSection,
       industryCodes,
       qualificationRules,
       globalValidityMonths,
