@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>입찰·제안서류 로컬 검토기</title>
+  <link rel="stylesheet" href="css/styles.css">
+  <!-- 브라우저 로컬 파싱 라이브러리 (CDN) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/cfb@1.2.2/dist/cfb.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js"></script>
+  <!-- 앱 모듈 (file:// 및 정적 호스팅 호환 classic scripts) -->
+  <script defer src="js/parsers.js"></script>
+  <script defer src="js/criteria-extractor.js"></script>
+  <script defer src="js/review-engine.js"></script>
+  <script defer src="js/sample-data.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">📋</div>
+        <div>
+          <h1 class="brand-title">입찰·제안서류 로컬 검토기</h1>
+          <p class="brand-subtitle">공고문 ↔ 기타서류(입찰참가신청서) · 제안요청서(RFP) ↔ 정량제안서 자동 비교 검토</p>
+        </div>
+      </div>
+      <div class="header-actions no-print">
+        <span class="privacy-badge" title="업로드한 모든 파일은 내 브라우저 안에서만 분석되며 외부 서버로 전송되지 않습니다.">
+          🔒 100% 브라우저 로컬 분석 · 외부 전송 없음
+        </span>
+        <button type="button" id="btnLoadSample" class="btn btn-primary btn-sm">샘플 데이터 체험</button>
+        <button type="button" id="btnOpenDeploy" class="btn btn-outline btn-sm">배포 가이드</button>
+        <button type="button" id="btnResetAll" class="btn btn-ghost btn-sm">초기화</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 3단계 진행 표시 -->
+    <nav class="stepper no-print" aria-label="검토 진행 단계">
+      <a href="#step1" class="step-item is-active" id="stepNav1">
+        <span class="step-num">1</span>
+        <span class="step-text">
+          <strong>기준 문서 업로드</strong>
+          <small>공고문 · 제안요청서</small>
+        </span>
+      </a>
+      <span class="step-arrow" aria-hidden="true">→</span>
+      <a href="#step2" class="step-item" id="stepNav2">
+        <span class="step-num">2</span>
+        <span class="step-text">
+          <strong>추출 기준 확인·보정</strong>
+          <small>서류 구성 · 5대 평가영역</small>
+        </span>
+      </a>
+      <span class="step-arrow" aria-hidden="true">→</span>
+      <a href="#step3" class="step-item" id="stepNav3">
+        <span class="step-num">3</span>
+        <span class="step-text">
+          <strong>제출 서류 검토·결과</strong>
+          <small>기준 대비 어긋남 확인</small>
+        </span>
+      </a>
+    </nav>
+
+    <!-- 안내 배너 -->
+    <div class="info-banner no-print">
+      <div>
+        <strong>지원 형식:</strong> <code>.hwp</code>(한글 5.0), <code>.hwpx</code>, <code>.pdf</code>(텍스트 기반), <code>.txt</code>
+        <span class="dot-sep">·</span>
+        <span class="muted-note">스캔 이미지 PDF(사업자등록증·인감증명서 등)는 텍스트 자동 판독이 불가하므로 내장 <strong>스캔 뷰어</strong>로 육안 확인하세요.</span>
+      </div>
+    </div>
+
+    <!-- STEP 1: 기준 문서 업로드 -->
+    <section id="step1" class="panel">
+      <div class="panel-header">
+        <div>
+          <span class="step-badge">STEP 1</span>
+          <h2>검토 기준 문서 업로드</h2>
+        </div>
+        <p class="panel-desc">공고문은 <strong>기타서류</strong> 검토 기준이 되며, 제안요청서(RFP)는 <strong>정량제안서</strong> 검토 기준이 됩니다.</p>
+      </div>
+
+      <div class="grid-2">
+        <!-- 공고문 업로더 -->
+        <div class="upload-card">
+          <div class="upload-card-head">
+            <h3>📄 공고문 <span class="tag tag-blue">기타서류 기준</span></h3>
+            <span class="file-count" id="noticeCount">0개</span>
+          </div>
+          <div class="dropzone" id="dropNotice" data-role="notice" role="button" tabindex="0">
+            <input type="file" id="inputNotice" accept=".hwp,.hwpx,.pdf,.txt" multiple hidden>
+            <div class="dropzone-icon">⬆️</div>
+            <p class="dropzone-title">공고문 파일을 여기에 끌어다 놓거나 클릭하세요</p>
+            <p class="dropzone-hint">.hwp / .hwpx / .pdf / .txt (복수 파일 가능)</p>
+          </div>
+          <ul class="file-list" id="listNotice"></ul>
+        </div>
+
+        <!-- 제안요청서 업로더 -->
+        <div class="upload-card">
+          <div class="upload-card-head">
+            <h3>📑 제안요청서(RFP) <span class="tag tag-indigo">정량제안서 기준</span></h3>
+            <span class="file-count" id="rfpCount">0개</span>
+          </div>
+          <div class="dropzone" id="dropRfp" data-role="rfp" role="button" tabindex="0">
+            <input type="file" id="inputRfp" accept=".hwp,.hwpx,.pdf,.txt" multiple hidden>
+            <div class="dropzone-icon">⬆️</div>
+            <p class="dropzone-title">제안요청서 파일을 여기에 끌어다 놓거나 클릭하세요</p>
+            <p class="dropzone-hint">.hwp / .hwpx / .pdf / .txt (복수 파일 가능)</p>
+          </div>
+          <ul class="file-list" id="listRfp"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 2: 추출 기준 확인 및 보정 -->
+    <section id="step2" class="panel">
+      <div class="panel-header">
+        <div>
+          <span class="step-badge">STEP 2</span>
+          <h2>추출된 검토 기준 확인 및 보정</h2>
+        </div>
+        <p class="panel-desc">자동 추출된 공고문 요구 서류와 제안요청서 기준을 검토하기 전에 확인하고, 필요하면 체크·수정·추가할 수 있습니다.</p>
+      </div>
+
+      <div class="tabs no-print">
+        <button type="button" class="tab-btn is-active" data-criteria-tab="notice">공고문 기준 (기타서류)</button>
+        <button type="button" class="tab-btn" data-criteria-tab="rfp">제안요청서 기준 (정량제안서 5대 영역)</button>
+      </div>
+
+      <!-- 공고문 기준 탭 패널 -->
+      <div id="criteriaNoticePane" class="tab-pane is-active">
+        <div id="noticeCriteriaEmpty" class="empty-state">
+          <p>아직 업로드된 <strong>공고문</strong>이 없습니다.</p>
+          <p class="muted-note">위에서 공고문 파일을 올리거나 오른쪽 상단 <strong>샘플 데이터 체험</strong> 버튼을 눌러보세요.</p>
+        </div>
+        <div id="noticeCriteriaContent" hidden>
+          <div class="meta-grid" id="noticeMetaGrid"></div>
+
+          <div id="noticeQualRulesBox" class="callout callout-info" hidden>
+            <h4>입찰참가자격 주요 조항 발췌</h4>
+            <div id="noticeIndustryCodes" class="chip-row"></div>
+            <ul id="noticeQualRulesList" class="compact-list"></ul>
+          </div>
+
+          <div class="section-toolbar">
+            <h3>공고문 기반 제출 필요 서류 체크리스트</h3>
+            <span class="muted-note">체크 해제 시 검토 대상에서 제외됩니다. 필수/조건부 및 유효기간(개월)을 직접 조정할 수 있습니다.</span>
+          </div>
+
+          <div id="noticeItemsContainer"></div>
+
+          <form id="formAddNoticeItem" class="inline-add-form no-print">
+            <select id="addNoticeGroup" class="input-sm">
+              <option value="qualification">입찰참가자격·기타</option>
+              <option value="agent">입찰대리인 서류</option>
+              <option value="basic">기본 입찰참가 서류</option>
+            </select>
+            <input type="text" id="addNoticeName" class="input-sm grow" placeholder="추가할 서류명 (예: 정보통신공사업 등록증)" required>
+            <select id="addNoticeRequired" class="input-sm">
+              <option value="필수">필수</option>
+              <option value="조건부">조건부</option>
+            </select>
+            <input type="number" id="addNoticeValidity" class="input-sm input-num" placeholder="유효기간(개월)" min="1" max="36">
+            <button type="submit" class="btn btn-primary btn-sm">+ 서류 기준 추가</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- RFP 기준 탭 패널 -->
+      <div id="criteriaRfpPane" class="tab-pane">
+        <div id="rfpCriteriaEmpty" class="empty-state">
+          <p>아직 업로드된 <strong>제안요청서(RFP)</strong>가 없습니다.</p>
+          <p class="muted-note">제안요청서를 올리면 목차·참여인력·실적·경영현황·기타 5대 영역의 기준이 자동 정리됩니다.</p>
+        </div>
+        <div id="rfpCriteriaContent" hidden>
+          <div class="meta-grid" id="rfpMetaGrid"></div>
+
+          <div id="rfpFormsBox" class="callout callout-info" hidden>
+            <h4>감지된 제안요청서 별지서식 목록</h4>
+            <div id="rfpFormsChips" class="chip-row"></div>
+          </div>
+
+          <div class="section-toolbar">
+            <h3>정량제안서 5대 영역 검토 기준</h3>
+            <span class="muted-note">목차 · 참여인력 · 실적 · 경영현황 · 기타(신인도·별지서식)</span>
+          </div>
+
+          <div id="rfpItemsContainer"></div>
+
+          <form id="formAddRfpItem" class="inline-add-form no-print">
+            <select id="addRfpCategory" class="input-sm">
+              <option value="toc">목차</option>
+              <option value="personnel">참여인력</option>
+              <option value="performance">실적</option>
+              <option value="financial">경영현황</option>
+              <option value="etc">기타</option>
+            </select>
+            <input type="text" id="addRfpTitle" class="input-sm" placeholder="항목명 (예: 기술지원확약서)" required>
+            <input type="text" id="addRfpReq" class="input-sm grow" placeholder="기준 내용 (예: 제조사 원본 직인 날인 필수)">
+            <select id="addRfpRequired" class="input-sm">
+              <option value="필수">필수</option>
+              <option value="조건부">조건부</option>
+            </select>
+            <button type="submit" class="btn btn-primary btn-sm">+ 정량 기준 추가</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 3: 제출 서류 업로드 & 검토 결과 -->
+    <section id="step3" class="panel">
+      <div class="panel-header">
+        <div>
+          <span class="step-badge">STEP 3</span>
+          <h2>검토할 제출 서류 업로드 및 결과 확인</h2>
+        </div>
+        <p class="panel-desc">묶음 파일 1개로 올려도 되고, 개별 서류 여러 개를 한꺼번에 올려도 됩니다.</p>
+      </div>
+
+      <div class="grid-2 no-print">
+        <!-- 기타서류 업로더 -->
+        <div class="upload-card">
+          <div class="upload-card-head">
+            <h3>📁 기타서류 (입찰참가신청서 등) <span class="tag tag-green">공고문 기준 검토</span></h3>
+            <span class="file-count" id="otherCount">0개</span>
+          </div>
+          <div class="dropzone" id="dropOther" data-role="other" role="button" tabindex="0">
+            <input type="file" id="inputOther" accept=".hwp,.hwpx,.pdf,.txt" multiple hidden>
+            <div class="dropzone-icon">📎</div>
+            <p class="dropzone-title">기타서류 파일을 끌어다 놓거나 클릭하세요</p>
+            <p class="dropzone-hint">통합 PDF 또는 개별 서류 다중 선택 가능</p>
+          </div>
+          <ul class="file-list" id="listOther"></ul>
+        </div>
+
+        <!-- 정량제안서 업로더 -->
+        <div class="upload-card">
+          <div class="upload-card-head">
+            <h3>📊 정량제안서 <span class="tag tag-purple">제안요청서 기준 검토</span></h3>
+            <span class="file-count" id="quantCount">0개</span>
+          </div>
+          <div class="dropzone" id="dropQuant" data-role="quant" role="button" tabindex="0">
+            <input type="file" id="inputQuant" accept=".hwp,.hwpx,.pdf,.txt" multiple hidden>
+            <div class="dropzone-icon">📎</div>
+            <p class="dropzone-title">정량제안서 파일을 끌어다 놓거나 클릭하세요</p>
+            <p class="dropzone-hint">.hwp / .hwpx / .pdf / .txt (증빙 별첨 포함 다중 가능)</p>
+          </div>
+          <ul class="file-list" id="listQuant"></ul>
+        </div>
+      </div>
+
+      <div class="review-action-bar no-print">
+        <button type="button" id="btnRunReview" class="btn btn-primary btn-lg">🔍 기준 대비 검토 실행</button>
+        <div class="export-group">
+          <button type="button" id="btnExportCsv" class="btn btn-outline btn-sm">엑셀(CSV) 내보내기</button>
+          <button type="button" id="btnSaveJson" class="btn btn-outline btn-sm">JSON 백업 저장</button>
+          <label class="btn btn-outline btn-sm file-btn">
+            JSON 불러오기
+            <input type="file" id="inputLoadJson" accept=".json" hidden>
+          </label>
+          <button type="button" id="btnPrint" class="btn btn-outline btn-sm">인쇄 / PDF 저장</button>
+        </div>
+      </div>
+
+      <!-- 결과 요약 KPI -->
+      <div id="resultsDashboard" hidden>
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">전체 검토 항목</span>
+            <strong class="kpi-value" id="kpiTotal">0</strong>
+          </div>
+          <div class="kpi-card kpi-pass">
+            <span class="kpi-label">적합 (통과)</span>
+            <strong class="kpi-value" id="kpiPass">0</strong>
+          </div>
+          <div class="kpi-card kpi-fail">
+            <span class="kpi-label">부적합 (어긋남)</span>
+            <strong class="kpi-value" id="kpiFail">0</strong>
+          </div>
+          <div class="kpi-card kpi-warn">
+            <span class="kpi-label">확인필요 (스캔/수동)</span>
+            <strong class="kpi-value" id="kpiWarn">0</strong>
+          </div>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-head">
+            <span>기준 충족률 (해당없음 제외)</span>
+            <strong id="kpiPct">0%</strong>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-fill" id="progressFill" style="width:0%"></div>
+          </div>
+        </div>
+
+        <!-- 핵심 어긋남 우선 확인 카드 -->
+        <div id="discrepanciesSection" class="discrepancy-box">
+          <div class="section-toolbar">
+            <h3>⚠️ 기준에 어긋나는 항목 — 우선 확인</h3>
+            <span class="muted-note" id="discrepancyCountLabel">0건</span>
+          </div>
+          <div id="discrepancyList"></div>
+        </div>
+
+        <!-- 결과 상세 탭 -->
+        <div class="tabs no-print">
+          <button type="button" class="tab-btn is-active" data-result-tab="other">기타서류 검토 결과</button>
+          <button type="button" class="tab-btn" data-result-tab="quant">정량제안서 검토 결과</button>
+          <button type="button" class="tab-btn" data-result-tab="viewer">원문 & 스캔 뷰어</button>
+        </div>
+
+        <!-- 기타서류 결과 -->
+        <div id="resultOtherPane" class="tab-pane is-active">
+          <div class="filter-bar no-print" id="otherFilterBar">
+            <span class="filter-label">상태:</span>
+            <button type="button" class="chip-btn is-active" data-other-status="all">전체</button>
+            <button type="button" class="chip-btn" data-other-status="fail">부적합</button>
+            <button type="button" class="chip-btn" data-other-status="warn">확인필요</button>
+            <button type="button" class="chip-btn" data-other-status="pass">적합</button>
+            <span class="filter-label sep">구분:</span>
+            <button type="button" class="chip-btn is-active" data-other-group="all">전체</button>
+            <button type="button" class="chip-btn" data-other-group="cross">교차검증</button>
+            <button type="button" class="chip-btn" data-other-group="basic">기본서류</button>
+            <button type="button" class="chip-btn" data-other-group="agent">대리인서류</button>
+            <button type="button" class="chip-btn" data-other-group="qualification">참가자격</button>
+          </div>
+          <div id="otherResultsTable"></div>
+        </div>
+
+        <!-- 정량제안서 결과 -->
+        <div id="resultQuantPane" class="tab-pane">
+          <div class="filter-bar no-print" id="quantFilterBar">
+            <span class="filter-label">영역:</span>
+            <button type="button" class="chip-btn is-active" data-quant-group="all">전체</button>
+            <button type="button" class="chip-btn" data-quant-group="toc">목차</button>
+            <button type="button" class="chip-btn" data-quant-group="personnel">참여인력</button>
+            <button type="button" class="chip-btn" data-quant-group="performance">실적</button>
+            <button type="button" class="chip-btn" data-quant-group="financial">경영현황</button>
+            <button type="button" class="chip-btn" data-quant-group="etc">기타</button>
+            <span class="filter-label sep">상태:</span>
+            <button type="button" class="chip-btn is-active" data-quant-status="all">전체</button>
+            <button type="button" class="chip-btn" data-quant-status="fail">부적합</button>
+            <button type="button" class="chip-btn" data-quant-status="warn">확인필요</button>
+            <button type="button" class="chip-btn" data-quant-status="pass">적합</button>
+          </div>
+          <div id="quantResultsTable"></div>
+        </div>
+
+        <!-- 원문 & 스캔 뷰어 -->
+        <div id="resultViewerPane" class="tab-pane">
+          <div class="viewer-controls no-print">
+            <label for="viewerDocSelect"><strong>문서 선택:</strong></label>
+            <select id="viewerDocSelect" class="input-sm grow"></select>
+            <button type="button" id="btnViewerPrev" class="btn btn-outline btn-sm">◀ 이전 쪽</button>
+            <span id="viewerPageLabel" class="muted-note">- / -</span>
+            <button type="button" id="btnViewerNext" class="btn btn-outline btn-sm">다음 쪽 ▶</button>
+            <button type="button" id="btnViewerModeText" class="chip-btn is-active">추출 텍스트</button>
+            <button type="button" id="btnViewerModeCanvas" class="chip-btn">PDF 화면(스캔 확인)</button>
+          </div>
+          <div id="viewerWarning" class="callout callout-warn" hidden></div>
+          <div id="viewerTextWrap" class="viewer-text-wrap">
+            <pre id="viewerTextContent">문서를 선택하면 추출된 원문이 표시됩니다.</pre>
+          </div>
+          <div id="viewerCanvasWrap" class="viewer-canvas-wrap" hidden>
+            <canvas id="viewerCanvas"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div id="resultsEmpty" class="empty-state">
+        <p>기준 문서와 제출 서류를 업로드한 뒤 <strong>기준 대비 검토 실행</strong>을 눌러주세요.</p>
+        <p class="muted-note">오른쪽 상단 <strong>샘플 데이터 체험</strong> 버튼으로 오류 탐지 결과를 바로 확인해볼 수 있습니다.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer no-print">
+    <p>입찰·제안서류 로컬 검토기 · 모든 문서는 브라우저 메모리에서만 처리되며 서버에 저장되지 않습니다. 최종 제출 전 반드시 원본 서류와 공고문·제안요청서를 육안으로 최종 확인하세요.</p>
+  </footer>
+
+  <!-- 배포 가이드 모달 -->
+  <div id="deployModal" class="modal no-print" hidden role="dialog" aria-modal="true" aria-labelledby="deployModalTitle">
+    <div class="modal-backdrop" id="deployModalBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="deployModalTitle">어디서든 열리는 HTML 주소로 배포하기</h3>
+        <button type="button" id="btnCloseDeploy" class="btn btn-ghost btn-sm">닫기 ✕</button>
+      </div>
+      <div class="modal-body">
+        <p>이 프로젝트는 별도 서버가 필요 없는 정적 웹 문서이므로, 무료 호스팅에 올리면 <strong>HTTPS 주소 하나로 PC·모바일 어디서든</strong> 열 수 있습니다.</p>
+        <ol class="deploy-steps">
+          <li><strong>Netlify Drop (가장 빠름 · 1분)</strong><br>
+            <code>https://app.netlify.com/drop</code> 접속 → 이 프로젝트 폴더 전체를 끌어다 놓기 → 즉시 고유 주소 발급!</li>
+          <li><strong>GitHub Pages (영구 무료 주소)</strong><br>
+            GitHub 저장소에 모든 파일 업로드 → Settings → Pages → Branch: <code>main</code> / <code>/(root)</code> 저장 → <code>https://아이디.github.io/저장소명/</code> 주소 생성</li>
+          <li><strong>Cloudflare Pages</strong><br>
+            Dashboard → Workers &amp; Pages → Direct Upload 로 폴더 업로드</li>
+          <li><strong>로컬 직접 열기</strong><br>
+            <code>index.html</code> 파일을 Chrome/Edge 브라우저로 더블클릭해도 바로 동작합니다. (자세한 내용은 폴더 내 <code>DEPLOY.md</code> 참고)</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <!-- 토스트 알림 -->
+  <div id="toast" class="toast no-print" hidden></div>
+</body>
+</html>
