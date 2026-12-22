@@ -105,12 +105,32 @@
     return text.slice(lineStart, lineEnd >= 0 ? lineEnd : text.length).trim();
   }
 
+  function toFlexKoreanRegex(term) {
+    const clean = String(term || '').trim();
+    if (!clean) return null;
+    // Escape regex metacharacters and allow flexible whitespace between Korean chars
+    const chars = Array.from(clean.replace(/\s+/g, ''));
+    if (!chars.length) return null;
+    const parts = chars.map(function (ch) {
+      return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    });
+    return new RegExp(parts.join('\\s*'), 'i');
+  }
+
   function findFirstKeyword(text, keywords) {
     if (!text) return null;
     const lower = text.toLowerCase();
     for (let i = 0; i < keywords.length; i += 1) {
       const kw = keywords[i];
-      const idx = lower.indexOf(kw.toLowerCase());
+      if (!kw) continue;
+      let idx = lower.indexOf(kw.toLowerCase());
+      if (idx < 0) {
+        const flexRe = toFlexKoreanRegex(kw);
+        if (flexRe) {
+          const fm = text.match(flexRe);
+          if (fm && typeof fm.index === 'number') idx = fm.index;
+        }
+      }
       if (idx >= 0) {
         return {
           keyword: kw,
@@ -1193,9 +1213,9 @@
     const tocCandidates = [
       { title: '표지 및 목차', kw: ['표지', '목차'], always: true },
       { title: '일반현황 및 연혁', kw: ['일반현황', '회사연혁', '일반 현황'], always: true },
-      { title: '참여인력 현황', kw: ['참여인력', '투입인력', '조직 및 인원', '기술인력'], always: true },
-      { title: '유사용역 수행실적', kw: ['수행실적', '사업실적', '주요사업실적', '유사실적'], always: true },
-      { title: '경영상태 (신용평가)', kw: ['경영상태', '신용평가', '재무현황', '경영현황'], always: true },
+      { title: '참여인력 현황', kw: ['참여인력', '투입인력', '조직 및 인원', '기술인력', '사업수행조직'], always: true },
+      { title: '유사용역 수행실적', kw: ['수행실적', '사업실적', '주요사업실적', '유사실적', '유사사업'], always: true },
+      { title: '경영상태 (경영실태/자기평가서/신용평가)', kw: ['경영상태', '경영실태', '자기평가서', '신용평가', '재무현황', '경영현황'], always: true },
       { title: '신인도 및 기타 서식', kw: ['신인도', '행정처분', '서약서', '별지'], always: false }
     ];
 
@@ -1252,13 +1272,21 @@
       || findFirstKeyword(text, ['PM', '사업책임자', '프로젝트 매니저', '특급기술자', '특급']);
     const personnelSection = extractSectionSlice(evalText, [/(?:참여인력|투입인력|인력\s*구성|기술인력)/], 1800);
     const personnelDocDefs = [
-      { title: '참여인력 총괄표 (조직도/투입계획)', kw: ['참여인력 총괄', '인력 총괄표', '투입인력 현황', '참여인력 현황', '총괄표'], always: true },
-      { title: '참여인력 이력사항', kw: ['이력사항', '개인별 이력', '참여인력 이력'], always: true },
+      {
+        title: '참여인력 총괄표 (조직도/투입계획)',
+        kw: ['참여인력 총괄', '투입인력 총괄', '참여기술자 총괄', '인력 총괄표', '투입인력 현황', '참여인력 현황', '참여기술자 현황', '인력투입계획', '참여인력 편성', '참여인력 구성', '사업수행조직', '조직도', '투입계획', '보유인력 현황', '총괄표'],
+        always: true
+      },
+      { title: '참여인력 이력사항', kw: ['이력사항', '개인별 이력', '참여인력 이력', '기술자 이력', '인력이력'], always: true },
       { title: '재직증명서 (공고일 기준 재직 확인)', kw: ['재직증명서'], always: false },
-      { title: '4대보험 가입내역 확인서', kw: ['4대보험', '4대사회보험', '건강보험자격득실', '국민연금', '가입내역서', '가입증명서'], always: false },
-      { title: '경력증명서', kw: ['경력증명서', '소프트웨어기술자 경력', 'SW기술자 경력'], always: false },
-      { title: '자격증 사본', kw: ['자격증', '기술사', '정보처리기사', '감리사'], always: false },
-      { title: '학력증명서 (졸업증명서)', kw: ['학력증명서', '졸업증명서'], always: false }
+      { title: '4대보험 가입내역 확인서', kw: ['4대보험', '4대사회보험', '건강보험자격득실', '국민연금', '가입내역서', '가입증명서', '사업장가입자명부'], always: false },
+      { title: '경력증명서', kw: ['경력증명서', '소프트웨어기술자 경력', 'SW기술자 경력', '경력확인서'], always: false },
+      { title: '자격증 사본', kw: ['자격증', '기술사', '정보처리기사', '감리사', '자격확인서'], always: false },
+      {
+        title: '학력증명서 (졸업증명서)',
+        kw: ['학력증명서', '졸업증명서', '학위수여증명서', '학위증명서', '최종학력증명서', '졸업예정증명서', '졸업하였음을 증명'],
+        always: false
+      }
     ];
 
     for (let i = 0; i < personnelDocDefs.length; i += 1) {
@@ -1296,9 +1324,9 @@
     const requiredEvidenceTypes = [
       { key: 'employment', label: '재직증명서', kw: ['재직증명서'] },
       { key: 'insurance', label: '4대보험가입증명서', kw: ['4대보험', '4대사회보험', '건강보험자격득실', '국민연금', '가입내역서', '가입증명서', '사업장가입자명부'] },
-      { key: 'career', label: '경력증명서', kw: ['경력증명서', '소프트웨어기술자 경력', 'SW기술자 경력'] },
+      { key: 'career', label: '경력증명서', kw: ['경력증명서', '소프트웨어기술자 경력', 'SW기술자 경력', '경력확인서'] },
       { key: 'license', label: '자격증 사본', kw: ['자격증', '기술사', '정보처리기사', '감리사'] },
-      { key: 'education', label: '학력증명서', kw: ['학력증명서', '졸업증명서'] }
+      { key: 'education', label: '학력증명서', kw: ['학력증명서', '졸업증명서', '학위수여증명서', '학위증명서', '최종학력증명서', '졸업하였음을 증명'] }
     ].map(function (ev) {
       const hit = findFirstKeyword(personnelSection, ev.kw) || findFirstKeyword(evalText, ev.kw) || findFirstKeyword(text, ev.kw);
       return {
@@ -1321,8 +1349,8 @@
       evidence: '목차 언급은 제외하고 실제 본문·첨부 파일 기준으로 검증'
     });
 
-    const keyProjHit = findFirstKeyword(evalText, ['핵심투입인력', '핵심인력', '주요인력', '유사사업 수행실적', '유사용역 수행실적', '투입인력 수행실적'])
-      || findFirstKeyword(text, ['핵심투입인력', '핵심인력', '주요인력', '유사사업 수행실적']);
+    const keyProjHit = findFirstKeyword(evalText, ['핵심투입인력', '핵심투입인력(PM)', 'PM 유사사업', '핵심인력', '주요인력', '유사사업 수행실적', '유사용역 수행실적', '투입인력 수행실적', '참여인력 유사사업'])
+      || findFirstKeyword(text, ['핵심투입인력', '핵심투입인력(PM)', 'PM 유사사업', '핵심인력', '주요인력', '유사사업 수행실적']);
     items.push({
       id: makeId('rfp_key_proj'),
       category: 'personnel',
@@ -1430,16 +1458,16 @@
       evidence: creditHit ? creditHit.snippet : '정량평가 경영상태 기본 필수 서류'
     });
 
-    const finOverviewHit = findFirstKeyword(text, ['일반현황 및 연혁', '자본금 및 매출액', '재무현황', '경영현황']);
+    const finOverviewHit = findFirstKeyword(text, ['일반현황 및 연혁', '자본금 및 매출액', '재무현황', '경영현황', '경영실태', '자기평가서']);
     items.push({
       id: makeId('rfp_fin'),
       category: 'financial',
       title: '일반현황 및 재무/매출 현황표',
-      requirement: '회사 일반현황, 연혁, 자본금 및 최근 매출액(재무현황) 기재',
+      requirement: '회사 일반현황, 연혁, 자본금 및 최근 매출액(재무현황·경영실태/자기평가서) 기재',
       requiredLevel: '필수',
       enabled: true,
       checkType: 'keyword',
-      params: { keywords: ['일반현황', '자본금', '매출액', '재무현황', '재무제표'] },
+      params: { keywords: ['일반현황', '자본금', '매출액', '재무현황', '재무제표', '경영실태', '자기평가서'] },
       evidence: finOverviewHit ? finOverviewHit.snippet : ''
     });
 
@@ -1522,6 +1550,7 @@
   global.BidReview.CriteriaExtractor = {
     parseKoreanDate,
     parseKoreanYearMonthEnd,
+    toFlexKoreanRegex,
     extractAllDates,
     extractSnippet,
     extractNoticeCriteria,

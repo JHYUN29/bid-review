@@ -128,23 +128,59 @@
     const pdfDoc = await loadingTask.promise;
     const pages = [];
     const scannedPages = [];
+    const hybridPages = [];
     const fullParts = [];
+    const ops = global.pdfjsLib.OPS || {};
+    const imageOpCodes = new Set(
+      [ops.paintImageXObject, ops.paintInlineImageXObject, ops.paintJpegXObject, ops.paintImageMaskXObject]
+        .filter(function (v) { return typeof v === 'number'; })
+    );
 
     for (let p = 1; p <= pdfDoc.numPages; p += 1) {
       const page = await pdfDoc.getPage(p);
       const textContent = await page.getTextContent({ normalizeWhitespace: true });
       const pageText = normalizeText(reconstructLinesFromPdfItems(textContent.items));
       const charCount = getCharCount(pageText);
+
+      // Detect embedded scan images inside PDF pages (e.g. HWP page header + pasted certificate/ID scan image)
+      let hasEmbeddedImage = false;
+      if (imageOpCodes.size > 0 && typeof page.getOperatorList === 'function') {
+        try {
+          const opList = await page.getOperatorList();
+          const fnArr = (opList && opList.fnArray) || [];
+          for (let oi = 0; oi < fnArr.length; oi += 1) {
+            if (imageOpCodes.has(fnArr[oi])) {
+              hasEmbeddedImage = true;
+              break;
+            }
+          }
+        } catch (opErr) {
+          // ignore operator list errors gracefully
+        }
+      }
+
       const isScanned = charCount < 25;
-      if (isScanned) scannedPages.push(p);
-      pages.push({ pageNumber: p, text: pageText, charCount, isScanned, ocrApplied: false });
+      const isHybridImage = !isScanned && hasEmbeddedImage && charCount < 450;
+      if (isScanned || isHybridImage) scannedPages.push(p);
+      if (isHybridImage) hybridPages.push(p);
+
+      pages.push({
+        pageNumber: p,
+        text: pageText,
+        charCount,
+        hasEmbeddedImage,
+        isScanned,
+        isHybridImage,
+        ocrApplied: false
+      });
       fullParts.push(pageText ? `[${p}쪽]\n${pageText}` : `[${p}쪽] (텍스트 미감지 - 스캔 이미지 가능)`);
     }
 
     const hasScannedContent = scannedPages.length > 0;
     if (hasScannedContent) {
+      const hybridNote = hybridPages.length ? ` (텍스트+이미지 혼합 페이지 ${hybridPages.length}쪽 포함)` : '';
       warnings.push(
-        `총 ${pdfDoc.numPages}쪽 중 ${scannedPages.length}쪽(${scannedPages.slice(0, 8).join(', ')}${scannedPages.length > 8 ? ' 등' : ''}쪽)에서 텍스트가 거의 감지되지 않았습니다. '스캔 OCR' 버튼을 누르거나 자동 로컬 OCR 옵션을 켜면 브라우저 내에서 글자를 판독할 수 있습니다.`
+        `총 ${pdfDoc.numPages}쪽 중 ${scannedPages.length}쪽(${scannedPages.slice(0, 8).join(', ')}${scannedPages.length > 8 ? ' 등' : ''}쪽)${hybridNote}에 스캔/삽입 이미지가 감지되었습니다. '스캔 OCR' 버튼을 누르거나 자동 로컬 OCR 옵션을 켜면 브라우저 내에서 글자를 판독할 수 있습니다.`
       );
     }
 
@@ -157,6 +193,7 @@
       pages,
       pageCount: pdfDoc.numPages,
       scannedPages,
+      hybridPages,
       hasScannedContent,
       ocrApplied: false,
       ocrPages: [],
@@ -668,11 +705,13 @@
 
   function rebuildPdfDocFromPages(doc) {
     const scannedPages = [];
+    const hybridPages = [];
     const ocrPages = [];
     const fullParts = [];
     for (let i = 0; i < doc.pages.length; i += 1) {
       const p = doc.pages[i];
-      if (p.isScanned) scannedPages.push(p.pageNumber);
+      if (p.isScanned || p.isHybridImage) scannedPages.push(p.pageNumber);
+      if (p.isHybridImage) hybridPages.push(p.pageNumber);
       if (p.ocrApplied) ocrPages.push(p.pageNumber);
       if (p.text) {
         const tag = p.ocrApplied ? `[${p.pageNumber}쪽 · OCR]` : `[${p.pageNumber}쪽]`;
@@ -683,6 +722,7 @@
     }
     doc.text = normalizeText(fullParts.join('\n\n'));
     doc.scannedPages = scannedPages;
+    doc.hybridPages = hybridPages;
     doc.hasScannedContent = scannedPages.length > 0;
     doc.ocrPages = ocrPages;
     doc.ocrApplied = ocrPages.length > 0;
@@ -711,7 +751,7 @@
 
     const targets = opts.forceAll
       ? doc.pages.slice()
-      : doc.pages.filter(function (p) { return p.isScanned; });
+      : doc.pages.filter(function (p) { return p.isScanned || p.isHybridImage; });
 
     if (!targets.length) {
       return { processed: 0, cancelled: false, doc };
@@ -766,15 +806,21 @@
         canvas.height = 0;
 
         const ocrText = normalizeText((result && result.data && result.data.text) || '');
-        const charCount = getCharCount(ocrText);
-        if (charCount > 0 || opts.forceAll) {
-          pageObj.text = ocrText;
-          pageObj.charCount = charCount;
-          pageObj.ocrApplied = true;
-          pageObj.isScanned = charCount < 15;
-        } else {
-          pageObj.ocrApplied = true;
+        const ocrChars = getCharCount(ocrText);
+        const existingText = pageObj.text || '';
+        const wasHybrid = !!pageObj.isHybridImage;
+
+        if (wasHybrid && existingText && ocrChars > 0) {
+          // Non-destructive merge: keep typed PDF header/title AND append OCR text from embedded scan image!
+          pageObj.text = normalizeText(`${existingText}\n[OCR 추출]\n${ocrText}`);
+          pageObj.charCount = getCharCount(pageObj.text);
+        } else if (ocrChars > 0 || opts.forceAll) {
+          pageObj.text = ocrText || existingText;
+          pageObj.charCount = getCharCount(pageObj.text);
         }
+        pageObj.ocrApplied = true;
+        pageObj.isHybridImage = false;
+        pageObj.isScanned = pageObj.charCount < 15;
         processed += 1;
       }
     } finally {

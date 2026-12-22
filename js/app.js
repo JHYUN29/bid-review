@@ -130,12 +130,13 @@
     listEl.innerHTML = docs.map(function (doc) {
       let pdfBadge = '';
       if (doc.ext === 'pdf') {
+        const hasHybrid = doc.hybridPages && doc.hybridPages.length > 0;
         if (doc.ocrApplied && !doc.hasScannedContent) {
           pdfBadge = `<span class="tag tag-green">OCR 완료 ${doc.ocrPages.length}쪽</span>`;
         } else if (doc.ocrApplied && doc.hasScannedContent) {
-          pdfBadge = `<span class="tag tag-green">OCR 완료 ${doc.ocrPages.length}쪽</span> <span class="tag tag-warn">텍스트 부족 ${doc.scannedPages.length}쪽</span>`;
+          pdfBadge = `<span class="tag tag-green">OCR 완료 ${doc.ocrPages.length}쪽</span> <span class="tag tag-warn">스캔/이미지 ${doc.scannedPages.length}쪽</span>`;
         } else if (doc.hasScannedContent) {
-          pdfBadge = `<span class="tag tag-warn">스캔 의심 ${doc.scannedPages.length}쪽</span>`;
+          pdfBadge = `<span class="tag tag-warn">${hasHybrid ? '스캔/이미지' : '스캔 의심'} ${doc.scannedPages.length}쪽</span>`;
         } else {
           pdfBadge = `<span class="tag tag-blue">텍스트/OCR PDF</span>`;
         }
