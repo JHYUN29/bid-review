@@ -247,10 +247,10 @@
       name: '신분증 (사본)',
       group: 'agent',
       defaultRequired: '조건부',
-      keywords: ['신분증', '신분증 사본', '주민등록증', '운전면허증'],
-      signatures: ['신분증', '주민등록증', '운전면허증'],
+      keywords: ['신분증', '신분증 사본', '신분증명서', '주민등록증', '운전면허증', '자동차운전면허증', '여권', '모바일 신분증'],
+      signatures: ['주민등록증', '운전면허증', '자동차운전면허증', '여권', 'PASSPORT', 'DRIVER', '경찰청장', '구청장', '외교부장관'],
       alwaysRecommended: false,
-      noteHint: '대리인 본인 확인용 (지참 또는 사본 첨부, 주민번호 뒷자리 마스킹 확인)'
+      noteHint: '한국 표준 신분증(주민등록증·운전면허증·여권·모바일신분증 등) 사본, 주민번호 뒷자리 마스킹 확인'
     },
     {
       key: 'insurance_4',
@@ -1313,12 +1313,26 @@
       id: makeId('rfp_per_audit'),
       category: 'personnel',
       title: '참여인력 내용 입력 및 증빙 첨부 정밀 점검',
-      requirement: '참여인력 명단·기술등급/경력·투입률 입력 여부, 미기재 공란, 인원별 증빙서류(목차 제외 실제 첨부) 현황을 종합 점검합니다.',
+      requirement: '참여인력 명단·기술등급/경력·투입률 입력 여부, 경력기간 유효성, 중복 참여용역, 인원별 증빙서류(목차 제외 실제 첨부) 현황을 종합 점검합니다.',
       requiredLevel: '필수',
       enabled: true,
       checkType: 'personnel_audit',
       params: { requiredEvidences: requiredEvidenceTypes },
       evidence: '목차 언급은 제외하고 실제 본문·첨부 파일 기준으로 검증'
+    });
+
+    const keyProjHit = findFirstKeyword(evalText, ['핵심투입인력', '핵심인력', '주요인력', '유사사업 수행실적', '유사용역 수행실적', '투입인력 수행실적'])
+      || findFirstKeyword(text, ['핵심투입인력', '핵심인력', '주요인력', '유사사업 수행실적']);
+    items.push({
+      id: makeId('rfp_key_proj'),
+      category: 'personnel',
+      title: '핵심투입인력 유사사업 수행실적 및 증빙 확인',
+      requirement: '핵심투입인력(PM·PL·팀장 등)의 유사사업 수행용역 목록과 각 용역별 실적/경력 증빙서류 첨부 여부를 확인합니다.',
+      requiredLevel: keyProjHit ? '필수' : '조건부',
+      enabled: true,
+      checkType: 'key_personnel_projects',
+      params: {},
+      evidence: keyProjHit ? keyProjHit.snippet : '참여인력 이력사항 내 핵심투입인력 유사사업 수행실적 점검'
     });
 
     // 3. 실적 (performance)

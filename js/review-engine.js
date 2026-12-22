@@ -73,6 +73,433 @@
     return true;
   }
 
+  function parseStartOrEndYM(raw, isEnd) {
+    if (!raw) return null;
+    const s = String(raw).trim();
+    if (/(?:현재|재직중|진행중|금일|오늘)/.test(s)) {
+      const now = new Date();
+      return { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate(), idx: now.getFullYear() * 12 + (now.getMonth() + 1), raw: s, valid: true };
+    }
+    const m = s.match(/(19\d{2}|20\d{2})\s*[.\-\/년]\s*(\d{1,2})(?:\s*[.\-\/월]\s*(\d{1,2})\s*일?)?/);
+    if (!m) return null;
+    const year = parseInt(m[1], 10);
+    const month = parseInt(m[2], 10);
+    const day = m[3] ? parseInt(m[3], 10) : (isEnd ? 28 : 1);
+    const curYear = new Date().getFullYear();
+    if (month < 1 || month > 12 || year < 1970 || year > curYear + 2) {
+      return { year, month, day, idx: -1, raw: m[0], valid: false };
+    }
+    if (m[3] && (day < 1 || day > 31)) {
+      return { year, month, day, idx: -1, raw: m[0], valid: false };
+    }
+    return {
+      year,
+      month,
+      day,
+      idx: year * 12 + month,
+      dayKey: year * 10000 + month * 100 + day,
+      raw: m[0],
+      valid: true
+    };
+  }
+
+  function extractPersonResumeBlocks(combinedBody, people) {
+    const blocks = {};
+    if (!combinedBody || !people || !people.length) return blocks;
+    const startSearch = combinedBody.search(/(?:이력사항|개인별\s*이력|참여인력\s*이력|상세\s*경력)/);
+    const baseText = startSearch >= 0 ? combinedBody.slice(startSearch) : combinedBody;
+    const majorStopRe = /\n\s*(?:\[?\s*별지\s*제?\s*(?:[4-9]|\d{2})\s*호|주요사업실적|유사용역\s*수행실적\s*총괄|용역이행실적증명서|실적증명서|이행실적증명서|수행실적증명서|경영상태|신용평가등급확인서|행정처분확인서)/;
+
+    // Collect anchor positions for each person (prefer heading/label style like "성명: 홍길동")
+    const anchors = people.map(function (p) {
+      const labelRe = new RegExp('(?:성\\s*명|이\\s*름)\\s*[:：\\|]?\\s*' + p.name);
+      const lm = baseText.match(labelRe);
+      let pos = lm ? lm.index : baseText.indexOf(p.name);
+      // Fallback: search full body if not found after resume header
+      if (pos < 0) {
+        const lm2 = combinedBody.match(labelRe);
+        if (lm2) {
+          return { name: p.name, text: combinedBody, pos: lm2.index };
+        }
+        return { name: p.name, text: combinedBody, pos: combinedBody.indexOf(p.name) };
+      }
+      return { name: p.name, text: baseText, pos };
+    }).filter(function (a) { return a.pos >= 0; });
+
+    // Group by text reference and sort by position
+    anchors.sort(function (a, b) { return a.pos - b.pos; });
+    for (let i = 0; i < anchors.length; i += 1) {
+      const cur = anchors[i];
+      let endPos = Math.min(cur.text.length, cur.pos + 2500);
+      for (let j = i + 1; j < anchors.length; j += 1) {
+        if (anchors[j].text === cur.text && anchors[j].pos > cur.pos + 20) {
+          endPos = Math.min(endPos, anchors[j].pos);
+          break;
+        }
+      }
+      let slice = cur.text.slice(cur.pos, endPos);
+      const stopM = slice.slice(40).match(majorStopRe);
+      if (stopM) slice = slice.slice(0, 40 + stopM.index);
+      blocks[cur.name] = slice;
+    }
+    return blocks;
+  }
+
+  function validatePersonCareerPeriods(personBlock) {
+    const issues = [];
+    const text = String(personBlock || '');
+    const tok = '(?:(?:19|20)\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*일?|\\s*월?)?|현재|재직중|진행중)';
+    const rangeRe = new RegExp('((?:19|20)\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*일?|\\s*월?)?)\\s*(?:~|∼|–|부터|\\s-\\s)\\s*(' + tok + ')', 'g');
+
+    const validRanges = [];
+    let rawRangeCount = 0;
+    let m;
+    while ((m = rangeRe.exec(text)) !== null) {
+      rawRangeCount += 1;
+      const start = parseStartOrEndYM(m[1], false);
+      const end = parseStartOrEndYM(m[2], true);
+      const rawPair = `${m[1].trim()} ~ ${m[2].trim()}`;
+      if (!start || !start.valid || !end || !end.valid) {
+        issues.push(`비정상 날짜 표기: ${rawPair}`);
+        continue;
+      }
+      if ((start.dayKey && end.dayKey && start.dayKey > end.dayKey) || start.idx > end.idx) {
+        issues.push(`기간 역전 오류: ${rawPair} (시작일이 종료일보다 늦음)`);
+        continue;
+      }
+      validRanges.push([start.idx, Math.max(start.idx + 1, end.idx + 1)]);
+    }
+
+    // Merge overlapping intervals to compute non-overlapping total months
+    let mergedMonths = 0;
+    if (validRanges.length) {
+      validRanges.sort(function (a, b) { return a[0] - b[0]; });
+      const merged = [validRanges[0].slice()];
+      for (let i = 1; i < validRanges.length; i += 1) {
+        const prev = merged[merged.length - 1];
+        const cur = validRanges[i];
+        if (cur[0] <= prev[1]) prev[1] = Math.max(prev[1], cur[1]);
+        else merged.push(cur.slice());
+      }
+      merged.forEach(function (iv) { mergedMonths += Math.max(0, iv[1] - iv[0]); });
+    }
+
+    // Extract stated total career years/months
+    let statedMonths = null;
+    let statedText = '';
+    const statedMatch = text.match(/경력\s*[:：]?\s*(\d{1,2})\s*년(?:\s*(\d{1,2})\s*개월)?/);
+    if (statedMatch) {
+      const sy = parseInt(statedMatch[1], 10);
+      const sm = statedMatch[2] ? parseInt(statedMatch[2], 10) : 0;
+      statedMonths = sy * 12 + sm;
+      statedText = sm > 0 ? `${sy}년 ${sm}개월` : `${sy}년`;
+    }
+
+    const mergedYearsText = mergedMonths > 0
+      ? `${Math.floor(mergedMonths / 12)}년 ${mergedMonths % 12}개월`
+      : '';
+
+    let status = 'ok';
+    const hasFatal = issues.some(function (s) { return /역전|비정상/.test(s); });
+    if (hasFatal) {
+      status = 'fail';
+    } else if (rawRangeCount === 0 && statedMonths == null) {
+      issues.push('경력기간 미기재');
+      status = 'warn';
+    } else if (validRanges.length >= 2 && statedMonths != null && (statedMonths - mergedMonths) > 18) {
+      issues.push(`기재 경력(${statedText})이 기간 합산(${mergedYearsText})보다 18개월 이상 큼`);
+      status = 'warn';
+    }
+
+    const summary = status === 'fail'
+      ? issues[0]
+      : (mergedYearsText
+        ? `적정 (${validRanges.length}건 · 합산 ${mergedYearsText}${statedText ? ` / 기재 ${statedText}` : ''})`
+        : (statedText ? `기재 ${statedText} (상세 기간 미감지)` : '경력기간 미기재'));
+
+    return {
+      status,
+      summary,
+      rangeCount: rawRangeCount,
+      mergedYearsText,
+      statedYears: statedText,
+      issues
+    };
+  }
+
+  function normalizeProjectTitleKey(title) {
+    return String(title || '')
+      .replace(/^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[\-·•*])\s*/, '')
+      .replace(/(?:19|20)\d{2}[.\-\/년]\s*\d{1,2}(?:[.\-\/월]\s*\d{1,2}일?)?\s*(?:~|∼|–|-|부터)\s*(?:(?:19|20)\d{2}[.\-\/년]\s*\d{1,2}(?:[.\-\/월]\s*\d{1,2}일?)?|현재)/g, '')
+      .replace(/[\[\]().,:：·\-_/]/g, '')
+      .replace(/\s+/g, '')
+      .toLowerCase();
+  }
+
+  function jaccardSimilarity(a, b) {
+    const ta = new Set(coreTokens(a));
+    const tb = new Set(coreTokens(b));
+    if (!ta.size || !tb.size) return 0;
+    let inter = 0;
+    ta.forEach(function (t) { if (tb.has(t)) inter += 1; });
+    const union = ta.size + tb.size - inter;
+    return union > 0 ? inter / union : 0;
+  }
+
+  function extractPersonProjectsAndDuplicates(personBlock) {
+    const lines = String(personBlock || '').split('\n');
+    const projects = [];
+    const projKeywordRe = /(?:용역|사업|구축|고도화|개발|유지보수|유지관리|운영|시스템|플랫폼|포털|개편|컨설팅|설계|고도화)/;
+    const periodRe = /((?:19|20)\d{2}\s*[.\-\/년]\s*\d{1,2}(?:\s*[.\-\/월]\s*\d{1,2}\s*일?)?\s*(?:~|∼|–|부터|\s-\s)\s*(?:(?:19|20)\d{2}\s*[.\-\/년]\s*\d{1,2}(?:\s*[.\-\/월]\s*\d{1,2}\s*일?)?|현재|재직중|진행중))/;
+    const skipLineRe = /^(?:성\s*명|이\s*름|소\s*속|직\s*위|직\s*책|기술\s*등급|자\s*격\s*증|학\s*력|재직증명서|경력증명서|4대보험|개인별\s*이력|참여인력\s*이력|\[?\s*별지|목\s*차|※)/;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (!line || line.length < 5 || skipLineRe.test(line)) continue;
+      if (/(?:증명서|확인서|가입자명부|자격증)\s*(?:첨부|사본|확인)?\s*$/.test(line) && !periodRe.test(line)) continue;
+
+      const pMatch = line.match(periodRe);
+      if (!pMatch && !projKeywordRe.test(line)) continue;
+      // Ignore pure summary header lines like "PM 홍길동 부장 (특급기술자, 경력 14년)"
+      if (/(?:특급|고급|중급|초급)기술자/.test(line) && !pMatch && !/(?:구축|개발|유지보수|포털|플랫폼|시스템)/.test(line)) continue;
+
+      const parts = line.split(/\s*\|\s*/).map(function (s) { return s.trim(); }).filter(Boolean);
+      let title = parts[0] || line;
+      let period = pMatch ? pMatch[1].trim() : '';
+      let client = '';
+
+      if (parts.length >= 2) {
+        // Identify which column is title, period, client
+        title = parts.find(function (p) { return projKeywordRe.test(p) && !periodRe.test(p); }) || parts[0];
+        const clientCand = parts.find(function (p) {
+          return p !== title && !periodRe.test(p) && /(?:원|청|부|시|구|군|공사|공단|대학교|은행|재단|협회|센터|연구소|진흥원|한국|국립|서울|경기|부산)$/.test(p);
+        });
+        if (clientCand) client = clientCand;
+      } else {
+        title = line.replace(periodRe, '').replace(/\([^)]*(?:억|만|%|담당|PM|PL)[^)]*\)/g, '').trim();
+      }
+      title = title.replace(/^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[\-·•*])\s*/, '').replace(/[|:：,\-]+$/g, '').trim();
+      if (title.length < 4 || /^(?:유사\s*사업|수행\s*실적|참여\s*용역|담당\s*업무|주요\s*경력)/.test(title)) continue;
+      // Filter out project-name header lines referencing the bid itself
+      if (/정량\s*(?:적\s*)?제안서/.test(title)) continue;
+
+      projects.push({ title: title.slice(0, 60), period, client, rawLine: line });
+    }
+
+    // Detect duplicate projects within the same person's resume
+    const clusters = [];
+    for (let i = 0; i < projects.length; i += 1) {
+      const p = projects[i];
+      const norm = normalizeProjectTitleKey(p.title);
+      if (norm.length < 4) continue;
+      let matched = null;
+      for (let c = 0; c < clusters.length; c += 1) {
+        if (clusters[c].norm === norm || jaccardSimilarity(clusters[c].title, p.title) >= 0.85) {
+          matched = clusters[c];
+          break;
+        }
+      }
+      if (matched) matched.count += 1;
+      else clusters.push({ title: p.title, norm, count: 1 });
+    }
+
+    const duplicates = clusters
+      .filter(function (c) { return c.count >= 2; })
+      .map(function (c) { return { title: c.title, count: c.count }; });
+
+    return { projects, duplicates };
+  }
+
+  function analyzeKeyPersonnelProjects(docs, people) {
+    const bodyTexts = (docs || []).map(function (d) {
+      return { doc: d, body: stripTocBlock(d.text || '') };
+    });
+    const combinedBody = bodyTexts.map(function (x) { return x.body; }).join('\n\n');
+    const entries = [];
+    const seenKeys = new Set();
+
+    function pushKeyProj(personName, proj) {
+      const norm = normalizeProjectTitleKey(proj.title);
+      if (norm.length < 4) return;
+      const key = `${personName || '미지정'}|${norm}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      entries.push({
+        personName: personName || '핵심인력',
+        projectName: proj.title,
+        period: proj.period || '',
+        client: proj.client || ''
+      });
+    }
+
+    // 1. Dedicated "핵심투입인력 유사사업 수행실적" section if present
+    const kpIdx = combinedBody.search(/(?:핵심\s*(?:투입)?\s*인력|주요\s*참여\s*인력|투입\s*인력)\s*(?:유사\s*(?:사업|용역)|수행\s*실적|주요\s*실적)/);
+    if (kpIdx >= 0) {
+      let kpSlice = combinedBody.slice(kpIdx, kpIdx + 3000);
+      const stopM = kpSlice.slice(30).match(/\n\s*(?:\[?\s*별지\s*제?\s*(?:[4-9]|\d{2})\s*호|경영상태|신용평가등급확인서|행정처분확인서)/);
+      if (stopM) kpSlice = kpSlice.slice(0, 30 + stopM.index);
+      const kpLines = kpSlice.split('\n');
+      for (let i = 1; i < kpLines.length; i += 1) {
+        const ln = kpLines[i].trim();
+        if (!ln) continue;
+        // Detect if a known person's name appears on the row
+        const hitPerson = (people || []).find(function (p) { return ln.indexOf(p.name) >= 0; });
+        const extracted = extractPersonProjectsAndDuplicates(ln);
+        extracted.projects.forEach(function (pr) {
+          pushKeyProj(hitPerson ? hitPerson.name : '핵심인력', pr);
+        });
+      }
+    }
+
+    // 2. Also collect from key personnel resume blocks (PM/PL/팀장/특급 or all if <= 5)
+    const keyPeople = (people || []).filter(function (p) {
+      return people.length <= 5 || /PM|사업책임자|PL|팀장|수석|특급/i.test(p.roleHint || '');
+    });
+    const resumeBlocks = extractPersonResumeBlocks(combinedBody, keyPeople);
+    keyPeople.forEach(function (p) {
+      const blk = resumeBlocks[p.name] || '';
+      if (!blk) return;
+      const extracted = extractPersonProjectsAndDuplicates(blk);
+      extracted.projects.forEach(function (pr) {
+        pushKeyProj(p.name, pr);
+      });
+    });
+
+    // 3. Cross-check evidence attachment for each project
+    const evMarkers = ['용역이행실적증명서', '실적증명서', '이행실적증명서', '수행실적증명서', 'SW기술자 경력확인서', '소프트웨어기술자 경력확인서', '경력확인서', '경력증명서', '참여확인서', '이행확인서', '계약서'];
+    const checkedEntries = entries.map(function (entry) {
+      const tokens = coreTokens(entry.projectName);
+      const minNeeded = tokens.length <= 1 ? tokens.length : Math.max(2, Math.ceil(tokens.length * 0.5));
+      let evidenceFound = false;
+      let evidenceType = '';
+      let evidenceDetail = '';
+
+      // A. Filename check
+      for (let i = 0; i < bodyTexts.length && !evidenceFound; i += 1) {
+        const fn = bodyTexts[i].doc.fileName || '';
+        const fnEv = evMarkers.find(function (em) { return fn.replace(/\s+/g, '').indexOf(em.replace(/\s+/g, '')) >= 0; });
+        if (!fnEv) continue;
+        const matchedToks = tokens.filter(function (t) { return fn.indexOf(t) >= 0; });
+        if (tokens.length && matchedToks.length >= minNeeded) {
+          evidenceFound = true;
+          evidenceType = fnEv;
+          evidenceDetail = `파일명 일치: ${fn}`;
+        }
+      }
+
+      // B. Body check around evidence certificate markers
+      for (let i = 0; i < bodyTexts.length && !evidenceFound; i += 1) {
+        const txt = bodyTexts[i].body;
+        for (let emi = 0; emi < evMarkers.length && !evidenceFound; emi += 1) {
+          const marker = evMarkers[emi];
+          let pos = txt.indexOf(marker);
+          while (pos >= 0 && !evidenceFound) {
+            // Search strictly FORWARD from the evidence certificate heading so preceding resume rows are never matched
+            const winStart = pos;
+            const winEnd = Math.min(txt.length, pos + 450);
+            const win = txt.slice(winStart, winEnd);
+            // Skip plain mention lines inside the summary table itself like "증빙: 실적증명서 첨부"
+            if (/유사사업\s*수행실적\s*(?:총괄|목록)/.test(win.slice(0, 80)) && marker === '실적증명서') {
+              pos = txt.indexOf(marker, pos + marker.length);
+              continue;
+            }
+            const matchedToks = tokens.filter(function (t) { return win.indexOf(t) >= 0; });
+            if (tokens.length && matchedToks.length >= minNeeded) {
+              evidenceFound = true;
+              evidenceType = marker;
+              evidenceDetail = `${bodyTexts[i].doc.fileName}: ${matchedToks.join(', ')} 확인`;
+            }
+            pos = txt.indexOf(marker, pos + marker.length);
+          }
+        }
+      }
+
+      return Object.assign({}, entry, { evidenceFound, evidenceType, evidenceDetail });
+    });
+
+    const verifiedCount = checkedEntries.filter(function (e) { return e.evidenceFound; }).length;
+    return {
+      entries: checkedEntries,
+      totalCount: checkedEntries.length,
+      verifiedCount,
+      missingCount: checkedEntries.length - verifiedCount
+    };
+  }
+
+  function detectKoreanIdCard(docs, refDate) {
+    const list = docs || [];
+    const curRef = refDate || formatDateToday();
+    // Valid YYMMDD + [1-4] + 6 digits (excluding 법인등록번호 context!)
+    const unmaskedRrnRe = /(?:^|[^\d])(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))\s*-\s*([1-4]\d{6})(?!\d)/;
+    const maskedRrnRe = /(?:^|[^\d])(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))\s*-\s*([1-4]?[\*•●xX#]{5,7})/;
+    const licenseNoRe = /(?:^|[^\d])(?:\d{2}|서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)\s*-\s*\d{2}\s*-\s*\d{6}\s*-\s*\d{2}(?!\d)/;
+    const passportNoRe = /\b[MSRG]\d{3}[A-Z]\d{4}\b|\bM\d{8}\b/;
+
+    function checkRrnMasking(text) {
+      let rrnStatus = 'none';
+      const maskedHit = text.match(maskedRrnRe);
+      if (maskedHit) rrnStatus = 'masked';
+      let idx = 0;
+      const reGlobal = new RegExp(unmaskedRrnRe.source, 'g');
+      let m;
+      while ((m = reGlobal.exec(text)) !== null) {
+        const ctx = text.slice(Math.max(0, m.index - 25), Math.min(text.length, m.index + 40));
+        if (/법인\s*등록|사업자\s*등록/.test(ctx)) continue;
+        rrnStatus = 'unmasked';
+        break;
+      }
+      return rrnStatus;
+    }
+
+    function checkExpiry(text) {
+      const m = text.match(/(?:기간\s*만료일|만료일|Date\s*of\s*expiry|갱신기간)[^\n\d]{0,30}(?:20\d{2}[.\-\/년]\s*\d{1,2}[.\-\/월]\s*\d{1,2}\s*일?\s*(?:~|∼|-)\s*)?(20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*일?)/i);
+      if (!m) return null;
+      const utils = getUtils();
+      const dt = utils.parseKoreanDate(m[1]);
+      if (dt && dt.timestamp < curRef.timestamp) return dt;
+      return null;
+    }
+
+    for (let i = 0; i < list.length; i += 1) {
+      const doc = list[i];
+      const text = doc.text || '';
+      const fname = doc.fileName || '';
+      let idType = '';
+
+      if (/주\s*민\s*등\s*록\s*증/.test(text) || (checkRrnMasking(text) !== 'none' && /(?:특별시장|광역시장|자치시장|시장|구청장|군수)/.test(text))) {
+        idType = '주민등록증';
+      } else if (/(?:자\s*동\s*차\s*)?운\s*전\s*면\s*허\s*증/.test(text) || /DRIVER'?S?\s*LICENSE/i.test(text) || licenseNoRe.test(text) || (/(?:1종\s*보통|2종\s*보통|1종\s*대형|적성검사)/.test(text) && /(?:경찰청장|도로교통공단)/.test(text))) {
+        idType = '자동차운전면허증';
+      } else if (/P<KOR/i.test(text) || (/(?:여\s*권|PASSPORT)/i.test(text) && /(?:대\s*한\s*민\s*국|REPUBLIC\s*OF\s*KOREA|외교부장관|\bKOR\b)/i.test(text)) || passportNoRe.test(text)) {
+        idType = '대한민국 여권';
+      } else if (/모\s*바\s*일\s*(?:신\s*분\s*증|운\s*전\s*면\s*허\s*증|주\s*민\s*등\s*록\s*증)/.test(text)) {
+        idType = '모바일 신분증';
+      } else if (/외\s*국\s*인\s*등\s*록\s*증/.test(text)) {
+        idType = '외국인등록증';
+      } else if (/공\s*무\s*원\s*증/.test(text)) {
+        idType = '공무원증';
+      } else if (/국\s*가\s*유\s*공\s*자\s*증|장\s*애\s*인\s*등\s*록\s*증/.test(text)) {
+        idType = '국가유공자증/장애인등록증';
+      } else if (/(?:신분증|주민등록증|운전면허증|여권|면허증|idcard)/i.test(fname.replace(/\s+/g, ''))) {
+        idType = '신분증 사본 (파일명 확인)';
+      }
+
+      if (idType) {
+        const rrnStatus = checkRrnMasking(text);
+        const expiredDate = checkExpiry(text);
+        return {
+          found: true,
+          idType,
+          rrnStatus,
+          expiredDate,
+          fileName: fname,
+          evidence: `한국 표준 신분증(${idType}) 감지 — 파일: ${fname}`
+        };
+      }
+    }
+    return { found: false, idType: '', rrnStatus: 'none', expiredDate: null, fileName: '', evidence: '' };
+  }
+
   function analyzePersonnelSection(docs, requiredEvidenceTypes) {
     const bodyTexts = (docs || []).map(function (d) {
       return { doc: d, body: stripTocBlock(d.text || '') };
@@ -193,11 +620,12 @@
       };
     });
 
-    // 4. Per-person proximity evidence matrix
+    // 4. Per-person resume block, missing fields, career period check, duplicate project check & proximity evidence matrix
+    const resumeBlocks = extractPersonResumeBlocks(combinedBody, people);
+
     const perPersonMatrix = people.map(function (person) {
       const evidences = {};
       evidenceSummary.forEach(function (ev) {
-        // First check if a dedicated file name contains BOTH the person's name and the evidence keyword
         let hasForPerson = bodyTexts.some(function (bt) {
           const fn = (bt.doc.fileName || '');
           if (fn.indexOf(person.name) < 0) return false;
@@ -205,7 +633,6 @@
         });
 
         if (!hasForPerson) {
-          // Check body proximity: person's name within 350 chars of evidence keyword
           for (let bi = 0; bi < bodyTexts.length && !hasForPerson; bi += 1) {
             const txt = bodyTexts[bi].body;
             let nPos = txt.indexOf(person.name);
@@ -213,9 +640,7 @@
               const nearStart = Math.max(0, nPos - 180);
               const nearEnd = Math.min(txt.length, nPos + 350);
               const nearSlice = txt.slice(nearStart, nearEnd);
-              // Stop proximity check if another participant appears closer between name and keyword
               if (ev.kw.some(function (k) { return nearSlice.indexOf(k) >= 0; })) {
-                // Make sure no other person's certificate heading sits right next to the keyword
                 const kwHit = ev.kw.find(function (k) { return nearSlice.indexOf(k) >= 0; });
                 const kwLocalIdx = nearSlice.indexOf(kwHit);
                 const myLocalIdx = nPos - nearStart;
@@ -231,16 +656,51 @@
             }
           }
         }
-        // Collective 4대보험 명부 covers all listed staff if attached
         if (!hasForPerson && ev.isCollective && ev.attached) {
           hasForPerson = true;
         }
         evidences[ev.key] = hasForPerson;
       });
+
+      const pBlock = resumeBlocks[person.name] || '';
+      const careerCheck = validatePersonCareerPeriods(pBlock);
+      const projInfo = extractPersonProjectsAndDuplicates(pBlock);
+
+      // Per-person content & evidence shortcomings
+      const missingFields = [];
+      if (!/(?:특급|고급|중급|초급)/.test(pBlock) && !/경력\s*[:：]?\s*\d{1,2}\s*년/.test(pBlock)) {
+        missingFields.push('기술등급/경력 미기재');
+      }
+      if (!/(?:참여율|투입률|\d{1,3}\s*%|투입\s*기간|\d{1,2}\s*개월|\d+(?:\.\d+)?\s*M\/?M)/i.test(pBlock) && !new RegExp(person.name + '[^\\n]{0,60}\\d{1,3}\\s*%').test(pSlice)) {
+        missingFields.push('참여율/투입기간 미기재');
+      }
+      if (/(?:미\s*정|작성\s*요망|TBD|OOO|공\s*란)/i.test(pBlock)) {
+        missingFields.push('미정/공란 표기 존재');
+      }
+
+      const missingEvidences = evidenceSummary
+        .filter(function (ev) { return ev.required && !evidences[ev.key]; })
+        .map(function (ev) { return ev.label; });
+
+      const shortcomings = [];
+      missingEvidences.forEach(function (lbl) { shortcomings.push(`${lbl} 미확인`); });
+      missingFields.forEach(function (mf) { shortcomings.push(mf); });
+      if (careerCheck.status === 'fail') shortcomings.push(careerCheck.issues[0]);
+      else if (careerCheck.status === 'warn' && careerCheck.issues.length) shortcomings.push(careerCheck.issues[0]);
+      projInfo.duplicates.forEach(function (dup) {
+        shortcomings.push(`중복 용역: ${dup.title} (${dup.count}회)`);
+      });
+
       return {
         name: person.name,
         roleHint: person.roleHint,
-        evidences
+        evidences,
+        missingFields,
+        missingEvidences,
+        shortcomings,
+        careerCheck,
+        projects: projInfo.projects,
+        duplicateProjects: projInfo.duplicates
       };
     });
 
@@ -662,6 +1122,55 @@
 
     for (let i = 0; i < enabledItems.length; i += 1) {
       const item = enabledItems[i];
+      if (item.key === 'id_card') {
+        const idCheck = detectKoreanIdCard(docs, refDate);
+        let status = 'pass';
+        let finding = '';
+        let actionGuide = '조치 불필요';
+        if (idCheck.found) {
+          if (item.group === 'agent') matchedAgentKeys.push(item.key);
+          if (idCheck.expiredDate) {
+            status = 'fail';
+            finding = `한국 신분증(${idCheck.idType})이 확인되었으나 유효기간(${idCheck.expiredDate.iso})이 기준일(${refDate.iso}) 기준으로 만료되었습니다.`;
+            actionGuide = '유효기간이 남아 있는 신분증(주민등록증·운전면허증·유효한 여권 등)으로 교체하세요.';
+          } else if (idCheck.rrnStatus === 'unmasked') {
+            status = 'warn';
+            finding = `한국 표준 신분증(${idCheck.idType})이 확인되었으나, 주민등록번호 뒷자리가 마스킹되지 않았습니다.`;
+            actionGuide = '개인정보 보호를 위해 주민등록번호 뒷자리(6~7자리)를 가림(마스킹) 처리하여 제출하는 것을 권장합니다.';
+          } else {
+            const maskNote = idCheck.rrnStatus === 'masked' ? ' · 주민등록번호 뒷자리 마스킹 확인' : '';
+            finding = `한국 표준 신분증(${idCheck.idType}) 사본이 확인되었습니다.${maskNote}`;
+          }
+        } else {
+          if (item.group === 'agent') missingAgentNames.push(item.name);
+          if (item.required === '필수') {
+            status = scannedInfo.hasScanned ? 'warn' : 'fail';
+            finding = scannedInfo.hasScanned
+              ? '텍스트에서 한국 신분증(주민등록증·운전면허증·여권 등)을 찾지 못했습니다. 스캔 페이지에 포함되어 있을 수 있습니다.'
+              : '공고문 요구 한국 신분증 사본이 업로드된 기타서류에서 확인되지 않았습니다.';
+            actionGuide = '주민등록증·자동차운전면허증·대한민국 여권·모바일신분증 등 사본을 첨부하세요.';
+          } else {
+            status = 'warn';
+            finding = '조건부 서류 "신분증 (사본)"이 텍스트에서 확인되지 않았습니다. (입찰대리인 제출 시 필수)';
+            actionGuide = item.conditionNote || '대리인 제출 시 한국 표준 신분증 사본을 첨부하세요.';
+          }
+        }
+        results.push({
+          id: `other_${item.id}`,
+          docScope: 'other',
+          group: item.group,
+          groupLabel: groupLabels[item.group] || '기타',
+          title: item.name,
+          required: item.required,
+          status,
+          criterionSummary: item.conditionNote || '한국 표준 신분증(주민등록증·운전면허증·여권 등) 사본 확인',
+          finding,
+          actionGuide,
+          evidence: idCheck.evidence || item.evidence || ''
+        });
+        continue;
+      }
+
       const match = matchAcrossDocs(docs, item.keywords, item.signatures);
       let status = 'pass';
       let finding = '';
@@ -976,6 +1485,8 @@
         const missingEv = audit.evidenceSummary.filter(function (e) { return e.required && !e.attached; }).map(function (e) { return e.label; });
         const partialEv = audit.evidenceSummary.filter(function (e) { return e.required && e.status === 'partial'; }).map(function (e) { return `${e.label}(${e.occurrenceCount}건/${audit.people.length}명)`; });
         const hasPlaceholders = audit.blankPlaceholders.length > 0;
+        const careerErrorPeople = audit.perPersonMatrix.filter(function (pm) { return pm.careerCheck && pm.careerCheck.status === 'fail'; });
+        const dupProjectPeople = audit.perPersonMatrix.filter(function (pm) { return pm.duplicateProjects && pm.duplicateProjects.length > 0; });
 
         const parts = [];
         parts.push(audit.people.length
@@ -985,11 +1496,21 @@
         if (hasPlaceholders) parts.push(`미기재 표기 감지: ${audit.blankPlaceholders.join(', ')}`);
         if (missingEv.length) parts.push(`필수 증빙 미첨부: ${missingEv.join(', ')}`);
         if (partialEv.length) parts.push(`증빙 수량 부족 의심: ${partialEv.join(', ')}`);
+        if (careerErrorPeople.length) {
+          parts.push(`경력기간 오류: ${careerErrorPeople.map(function (pm) { return `${pm.name}(${pm.careerCheck.issues[0]})`; }).join(', ')}`);
+        }
+        if (dupProjectPeople.length) {
+          parts.push(`중복 참여용역: ${dupProjectPeople.map(function (pm) { return `${pm.name}(${pm.duplicateProjects.map(function (d) { return d.title; }).join(', ')})`; }).join(', ')}`);
+        }
 
-        if (missingEv.length > 0 && !scannedInfo.hasScanned) {
+        if ((missingEv.length > 0 && !scannedInfo.hasScanned) || careerErrorPeople.length > 0 || dupProjectPeople.length > 0) {
           status = 'fail';
           finding = parts.join(' · ');
-          actionGuide = `누락된 증빙(${missingEv.join(', ')})을 실제 본문/별첨으로 첨부하세요. (목차 기재만으로는 인정되지 않습니다)`;
+          const acts = [];
+          if (missingEv.length) acts.push(`누락된 증빙(${missingEv.join(', ')})을 실제 본문/별첨으로 첨부하세요(목차 기재만으로는 불인정)`);
+          if (careerErrorPeople.length) acts.push('경력기간 역전·비정상 날짜 오류를 수정하세요');
+          if (dupProjectPeople.length) acts.push('중복 기재된 참여용역을 정리하세요');
+          actionGuide = acts.join(' · ');
         } else if (missingEv.length > 0 && scannedInfo.hasScanned) {
           status = 'warn';
           finding = parts.join(' · ') + ' (스캔 PDF 포함)';
@@ -1005,12 +1526,11 @@
           actionGuide = acts.join(' · ');
         } else {
           status = 'pass';
-          finding = `${parts.join(' · ')} — 주요 내용 및 요구 증빙이 모두 확인되었습니다.`;
+          finding = `${parts.join(' · ')} — 주요 내용·경력기간·중복여부 및 요구 증빙이 모두 확인되었습니다.`;
           actionGuide = '인원별 증빙 서류의 성명·발급일·직인 일치 여부를 최종 육안 확인하세요.';
         }
 
         evidence = `내용 ${audit.contentChecks.filter(function (c) { return c.ok; }).length}/${audit.contentChecks.length} 충족 · 증빙 ${audit.evidenceSummary.filter(function (e) { return e.attached; }).length}/${audit.evidenceSummary.length}종 감지`;
-        // Attach structured details for UI matrix rendering
         results.push({
           id: `quant_${item.id}`,
           docScope: 'quant',
@@ -1024,6 +1544,38 @@
           actionGuide,
           evidence,
           details: { personnelAudit: audit, hasScanned: scannedInfo.hasScanned }
+        });
+        continue;
+      } else if (item.checkType === 'key_personnel_projects') {
+        const auditForPeople = analyzePersonnelSection(docs, null);
+        const kpResult = analyzeKeyPersonnelProjects(docs, auditForPeople.people);
+        if (kpResult.totalCount === 0) {
+          status = 'warn';
+          finding = '핵심투입인력의 유사사업 수행실적 행을 자동 감지하지 못했습니다. 이력사항 또는 별지서식 기재 여부를 확인하세요.';
+          actionGuide = '핵심투입인력별 유사사업 용역명·수행기간·발주처 및 증빙서류를 직접 확인하세요.';
+        } else if (kpResult.missingCount === 0) {
+          status = 'pass';
+          finding = `핵심투입인력 유사사업 ${kpResult.totalCount}건 모두 증빙서류(${kpResult.entries.map(function (e) { return e.evidenceType; }).filter(Boolean).join(', ')})가 확인되었습니다.`;
+        } else {
+          const missNames = kpResult.entries.filter(function (e) { return !e.evidenceFound; }).map(function (e) { return `"${e.projectName}"`; });
+          status = scannedInfo.hasScanned ? 'warn' : 'fail';
+          finding = `핵심투입인력 유사사업 ${kpResult.totalCount}건 중 ${kpResult.missingCount}건(${missNames.join(', ')})의 실적/경력 증빙이 확인되지 않았습니다.`;
+          actionGuide = `증빙 미확인 용역(${missNames.join(', ')})에 대한 실적증명서·경력확인서·계약서 등을 첨부하세요.`;
+        }
+        evidence = `유사사업 ${kpResult.totalCount}건 중 증빙 확인 ${kpResult.verifiedCount}건`;
+        results.push({
+          id: `quant_${item.id}`,
+          docScope: 'quant',
+          group: cat,
+          groupLabel: catLabels[cat] || '기타',
+          title: item.title,
+          required: item.requiredLevel || '조건부',
+          status,
+          criterionSummary: item.requirement,
+          finding,
+          actionGuide,
+          evidence,
+          details: { keyPersonnelProjects: kpResult, hasScanned: scannedInfo.hasScanned }
         });
         continue;
       } else if (item.checkType === 'personnel_grade') {

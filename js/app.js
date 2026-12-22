@@ -611,27 +611,75 @@
     let matrixHtml = '';
     if (audit.perPersonMatrix && audit.perPersonMatrix.length) {
       const cols = (audit.evidenceSummary || []).filter(function (ev) { return ev.required || ev.attached; });
-      if (cols.length) {
-        const thead = '<th>성명</th>' + cols.map(function (c) { return `<th>${escapeHtml(c.label)}</th>`; }).join('');
-        const tbody = audit.perPersonMatrix.map(function (pm) {
-          const roleText = pm.roleHint ? ` <span class="muted-note">(${escapeHtml(pm.roleHint)})</span>` : '';
-          const cells = cols.map(function (c) {
-            const ok = pm.evidences && pm.evidences[c.key];
-            return `<td>${ok ? '<span style="color:#0f766e;font-weight:700">✓</span>' : '<span style="color:#b91c1c">미확인</span>'}</td>`;
-          }).join('');
-          return `<tr><td>${escapeHtml(pm.name)}${roleText}</td>${cells}</tr>`;
-        }).join('');
-        matrixHtml = `<div class="audit-section-label">감지 인원별 증빙 확인 (근접 문맥·파일명 기준)</div><table class="audit-mini-table"><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>`;
-      }
+      const thead = '<th>성명 (역할)</th><th>부족한 항목 (내용·증빙)</th><th>경력기간 검토</th><th>중복 참여용역</th><th>증빙 요약</th>';
+      const tbody = audit.perPersonMatrix.map(function (pm) {
+        const roleText = pm.roleHint ? ` <span class="muted-note">(${escapeHtml(pm.roleHint)})</span>` : '';
+        const shortHtml = (pm.shortcomings && pm.shortcomings.length)
+          ? pm.shortcomings.map(function (s) { return `<span class="audit-chip is-miss" style="margin:1px">${escapeHtml(s)}</span>`; }).join(' ')
+          : '<span class="audit-chip is-ok">없음</span>';
+
+        const cc = pm.careerCheck || { status: 'warn', summary: '미확인' };
+        const ccCls = cc.status === 'ok' ? 'is-ok' : (cc.status === 'fail' ? 'is-miss' : 'is-warn');
+        const careerHtml = `<span class="audit-chip ${ccCls}">${escapeHtml(cc.summary)}</span>`;
+
+        const dupHtml = (pm.duplicateProjects && pm.duplicateProjects.length)
+          ? pm.duplicateProjects.map(function (d) { return `<span class="audit-chip is-miss">⚠ ${escapeHtml(d.title)} (${d.count}회)</span>`; }).join(' ')
+          : '<span class="audit-chip is-ok">없음</span>';
+
+        const evInline = cols.map(function (c) {
+          const ok = pm.evidences && pm.evidences[c.key];
+          const shortLbl = c.label.replace(/가입증명서|증명서|\s*사본/g, '');
+          return `<span class="audit-ev-tag ${ok ? 'is-ok' : 'is-miss'}">${escapeHtml(shortLbl)} ${ok ? '✓' : '✕'}</span>`;
+        }).join(' ');
+
+        return `<tr>
+          <td>${escapeHtml(pm.name)}${roleText}</td>
+          <td class="audit-cell-left">${shortHtml}</td>
+          <td class="audit-cell-left">${careerHtml}</td>
+          <td class="audit-cell-left">${dupHtml}</td>
+          <td class="audit-cell-left">${evInline || '-'}</td>
+        </tr>`;
+      }).join('');
+      matrixHtml = `<div class="audit-section-label">인원별 상세 진단 (부족 항목 · 경력기간 · 중복 참여용역 · 증빙)</div><table class="audit-mini-table"><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>`;
     }
 
     return `
       <div class="audit-box">
-        <div class="audit-section-label">내용 입력 현황</div>
+        <div class="audit-section-label">전체 내용 입력 현황</div>
         <div class="audit-chips">${contentChips}${placeholderChip}</div>
-        <div class="audit-section-label">증빙 서류 첨부 현황 (목차 제외 실제 본문·파일 기준)</div>
+        <div class="audit-section-label">전체 증빙 서류 첨부 현황 (목차 제외 실제 본문·파일 기준)</div>
         <div class="audit-chips">${evChips}</div>
         ${matrixHtml}
+      </div>
+    `;
+  }
+
+  function renderKeyPersonnelProjectsBox(details) {
+    if (!details || !details.keyPersonnelProjects) return '';
+    const kp = details.keyPersonnelProjects;
+    const hasScanned = !!details.hasScanned;
+    if (!kp.entries || !kp.entries.length) return '';
+
+    const tbody = kp.entries.map(function (e) {
+      const evCell = e.evidenceFound
+        ? `<span class="audit-chip is-ok">✓ ${escapeHtml(e.evidenceType || '증빙확인')}</span>`
+        : `<span class="audit-chip ${hasScanned ? 'is-warn' : 'is-miss'}">${hasScanned ? '⚠ 스캔 확인필요' : '✕ 증빙 미확인'}</span>`;
+      return `<tr>
+        <td>${escapeHtml(e.personName)}</td>
+        <td class="audit-cell-left">${escapeHtml(e.projectName)}</td>
+        <td>${escapeHtml(e.period || '-')}</td>
+        <td>${escapeHtml(e.client || '-')}</td>
+        <td>${evCell}</td>
+      </tr>`;
+    }).join('');
+
+    return `
+      <div class="audit-box">
+        <div class="audit-section-label">핵심투입인력 유사사업 수행실적 목록 (${kp.verifiedCount}/${kp.totalCount}건 증빙 확인)</div>
+        <table class="audit-mini-table">
+          <thead><tr><th>핵심인력</th><th>유사사업 용역명</th><th>수행기간</th><th>발주처</th><th>증빙 첨부</th></tr></thead>
+          <tbody>${tbody}</tbody>
+        </table>
       </div>
     `;
   }
@@ -683,6 +731,7 @@
           <td>
             <div>${escapeHtml(r.finding)}</div>
             ${renderPersonnelAuditBox(r.details)}
+            ${renderKeyPersonnelProjectsBox(r.details)}
             <div class="muted-note" style="margin-top:3px"><strong>기준:</strong> ${escapeHtml(r.criterionSummary)}</div>
             ${r.actionGuide && r.status !== 'pass' ? `<div style="margin-top:3px;color:#1e40af;font-weight:600">→ ${escapeHtml(r.actionGuide)}</div>` : ''}
             ${r.evidence ? `<div class="crit-evidence">근거: ${escapeHtml(r.evidence)}</div>` : ''}

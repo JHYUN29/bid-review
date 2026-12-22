@@ -1008,7 +1008,26 @@ code {
 .audit-mini-table td:first-child {
   text-align: left;
   font-weight: 600;
+  white-space: nowrap;
 }
+
+.audit-cell-left {
+  text-align: left !important;
+  vertical-align: top;
+}
+
+.audit-ev-tag {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin: 1px;
+  white-space: nowrap;
+}
+
+.audit-ev-tag.is-ok { background: var(--pass-bg); color: var(--pass); }
+.audit-ev-tag.is-miss { background: var(--fail-bg); color: var(--fail); }
 
 /* Filter bar */
 .filter-bar {
