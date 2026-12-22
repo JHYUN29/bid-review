@@ -380,6 +380,7 @@ code {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 .upload-card-head {
@@ -448,44 +449,56 @@ code {
 
 .file-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 8px 10px;
-  font-size: 12.5px;
+  font-size: 12px;
+  min-width: 0;
 }
 
 .file-info {
   min-width: 0;
-  flex: 1;
+  width: 100%;
 }
 
 .file-name {
   font-weight: 600;
-  word-break: break-all;
+  line-height: 1.4;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .file-meta {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-muted);
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 2px;
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: 4px;
 }
 
 .file-warning {
   color: var(--warn);
   font-weight: 600;
+  font-size: 11px;
+  line-height: 1.4;
+  margin-top: 4px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .file-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 4px;
-  flex-shrink: 0;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border);
 }
 
 /* Tags & Badges */

@@ -643,7 +643,10 @@
           <td class="audit-cell-left">${evInline || '-'}</td>
         </tr>`;
       }).join('');
-      matrixHtml = `<div class="audit-section-label">인원별 상세 진단 (부족 항목 · 경력기간 · 중복 참여용역 · 증빙)</div><table class="audit-mini-table"><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>`;
+      const sourceChip = audit.rosterSource
+        ? `<div class="audit-chips" style="margin-bottom:6px"><span class="audit-chip is-opt">기준 명단 출처: ${escapeHtml(audit.rosterSource)} (${audit.people.length}명)</span></div>`
+        : '';
+      matrixHtml = `<div class="audit-section-label">인원별 상세 진단 (부족 항목 · 경력기간 · 중복 참여용역 · 증빙)</div>${sourceChip}<table class="audit-mini-table"><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>`;
     }
 
     return `

@@ -1305,7 +1305,12 @@
         always: true,
         checkType: 'personnel_org_chart'
       },
-      { title: '참여인력 이력사항', kw: ['이력사항', '개인별 이력', '참여인력 이력', '기술자 이력', '인력이력'], always: true },
+      {
+        title: '참여인력 이력사항',
+        kw: ['이력사항', '개인별 이력', '참여인력 이력', '기술자 이력', '인력이력'],
+        always: true,
+        checkType: 'personnel_resumes'
+      },
       { title: '재직증명서 (공고일 기준 재직 확인)', kw: ['재직증명서'], always: false },
       { title: '4대보험 가입내역 확인서', kw: ['4대보험', '4대사회보험', '건강보험자격득실', '국민연금', '가입내역서', '가입증명서', '사업장가입자명부'], always: false },
       { title: '경력증명서', kw: ['경력증명서', '소프트웨어기술자 경력', 'SW기술자 경력', '경력확인서'], always: false },
@@ -1328,10 +1333,14 @@
         requirement: hit
           ? (pd.checkType === 'personnel_org_chart'
             ? '참여인력 총괄표(조직도) 이미지 첨부 및 조직도 내 부서명/팀명 기재 여부를 확인합니다.'
-            : '제안요청서 참여인력 평가/증빙 요구 서류')
+            : (pd.checkType === 'personnel_resumes'
+              ? '조직 및 인원현황(1. 제안업체의 조직 및 인원 현황, 확인 불가 시 자기평가서 ②수행조직 및 수행인력) 기준 참여인원의 이력사항 기재 및 일치 여부를 확인합니다.'
+              : '제안요청서 참여인력 평가/증빙 요구 서류'))
           : (pd.checkType === 'personnel_org_chart'
             ? '참여인력 총괄표(조직도) 이미지 첨부 및 조직도 내 부서명/팀명 기재 여부를 확인합니다.'
-            : '참여인력 기본 필수 구성'),
+            : (pd.checkType === 'personnel_resumes'
+              ? '조직 및 인원현황(1. 제안업체의 조직 및 인원 현황, 확인 불가 시 자기평가서 ②수행조직 및 수행인력) 기준 참여인원의 이력사항 기재 및 일치 여부를 확인합니다.'
+              : '참여인력 기본 필수 구성')),
         requiredLevel: pd.title.indexOf('학력') >= 0 ? '조건부' : '필수',
         enabled: true,
         checkType: pd.checkType || 'keyword',
@@ -1398,7 +1407,7 @@
       enabled: true,
       checkType: 'key_personnel_projects',
       params: {},
-      evidence: keyProjHit ? keyProjHit.snippet : '참여인력 이력사항 내 핵심투입인력 유사사업 수행실적 점검'
+      evidence: keyProjHit ? keyProjHit.snippet : '핵심투입인력(PM) 유사사업 수행실적 전용 페이지 및 (최종완료) 증빙 점검'
     });
 
     // 3. 실적 (performance)

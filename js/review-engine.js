@@ -23,7 +23,7 @@
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       const trimmed = line.trim();
-      if (!inToc && /^(?:\[\d+쪽(?:\s*·\s*OCR)?\]\s*)?(?:\d+[.\)]?\s*)?목\s*차\s*$/.test(trimmed)) {
+      if (!inToc && /^(?:\[\d+쪽(?:\s*·\s*OCR)?\]\s*)?(?:[\-–—=•·■□◆◇<\[【\(]+\s*)?(?:\d+[.\)]?\s*)?목\s*차(?:\s*[\-–—=•·■□◆◇>\]】\)]+)?\s*$/.test(trimmed)) {
         inToc = true;
         tocLineCount = 0;
         tocCharCount = 0;
@@ -48,15 +48,29 @@
         }
         tocLineCount += 1;
         tocCharCount += trimmed.length;
-        if (tocLineCount >= 22 || tocCharCount >= 750 || trimmed.length > 75) {
+        if (tocLineCount >= 55 || tocCharCount >= 1800 || trimmed.length > 90) {
           inToc = false;
-          if (trimmed.length > 75) out.push(line);
+          if (trimmed.length > 90) out.push(line);
         }
         continue;
       }
       out.push(line);
     }
     return out.join('\n');
+  }
+
+  function isTocPage(rawText) {
+    if (!rawText) return false;
+    const t = String(rawText).trim();
+    const firstLine = (t.split('\n').map(function (l) { return l.trim(); }).find(Boolean) || '');
+    if (/^(?:\[\d+쪽(?:\s*·\s*OCR)?\]\s*)?(?:[\-–—=•·■□◆◇<\[【\(]+\s*)?(?:\d+[.\)]?\s*)?목\s*차(?:\s*[\-–—=•·■□◆◇>\]】\)]+)?\s*$/.test(firstLine)) {
+      return true;
+    }
+    const hasRomanSections = /[ⅠI]\s*\./.test(t) && /[ⅡII]\s*\./.test(t) && /[ⅢIII]\s*\./.test(t);
+    if (hasRomanSections && !FLEX_DATE_RANGE_RE.test(t) && !/구\s*분\s*\|\s*성\s*명/.test(t)) {
+      return true;
+    }
+    return false;
   }
 
   const KOREAN_SURNAMES_1 = new Set([
@@ -118,6 +132,11 @@
     return !!(o.fromLabel && KOREAN_SURNAMES_1.has(cand[0]));
   }
 
+  const DATE_TOK_SRC = '(?:(?:19|20)?\\d{2}\\s*[.\\/년]\\s*\\d{1,2}(?:\\s*[.\\/월]\\s*\\d{1,2}\\s*\\.?\\s*일?|\\s*\\.?\\s*월?)?|\\d{4}-\\d{1,2}(?:-\\d{1,2})?)';
+  const DATE_END_TOK_SRC = '(?:' + DATE_TOK_SRC + '|현재|재직중|진행중)';
+  const FLEX_DATE_RANGE_SRC = '(' + DATE_TOK_SRC + ')\\s*(?:(?:~|∼|–|부터)\\s*(?:\\/\\s*)?|-\\s*(?:\\/\\s*)?)(' + DATE_END_TOK_SRC + ')';
+  const FLEX_DATE_RANGE_RE = new RegExp(FLEX_DATE_RANGE_SRC);
+
   function parseStartOrEndYM(raw, isEnd) {
     if (!raw) return null;
     const s = String(raw).trim();
@@ -125,13 +144,16 @@
       const now = new Date();
       return { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate(), idx: now.getFullYear() * 12 + (now.getMonth() + 1), raw: s, valid: true };
     }
-    const m = s.match(/(19\d{2}|20\d{2})\s*[.\-\/년]\s*(\d{1,2})(?:\s*[.\-\/월]\s*(\d{1,2})\s*일?)?/);
+    const m = s.match(/(19\d{2}|20\d{2}|\d{2})\s*[.\-\/년]\s*(\d{1,2})(?:\s*[.\-\/월]\s*(\d{1,2})\s*\.?\s*일?)?/);
     if (!m) return null;
-    const year = parseInt(m[1], 10);
+    let year = parseInt(m[1], 10);
+    if (m[1].length === 2) {
+      year = year >= 70 ? 1900 + year : 2000 + year;
+    }
     const month = parseInt(m[2], 10);
     const day = m[3] ? parseInt(m[3], 10) : (isEnd ? 28 : 1);
     const curYear = new Date().getFullYear();
-    if (month < 1 || month > 12 || year < 1970 || year > curYear + 2) {
+    if (month < 1 || month > 12 || year < 1970 || year > curYear + 5) {
       return { year, month, day, idx: -1, raw: m[0], valid: false };
     }
     if (m[3] && (day < 1 || day > 31)) {
@@ -146,6 +168,333 @@
       raw: m[0],
       valid: true
     };
+  }
+
+  function cleanTableCell(val) {
+    return String(val || '')
+      .replace(/[ \t]+\/[ \t]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function collapseKoreanSpaces(str) {
+    let s = String(str || '').trim();
+    if (!s) return '';
+    // Collapse 2-4 spaced single Korean syllables e.g. "김 영 상" -> "김영상", "이 사" -> "이사"
+    s = s.replace(/([가-힣])(?:[ \t]+([가-힣])){1,3}(?=$|[\s\|,\/\(\)\d])/g, function (match) {
+      const parts = match.trim().split(/[ \t]+/);
+      if (parts.length >= 2 && parts.every(function (p) { return p.length === 1; })) {
+        return parts.join('');
+      }
+      return match;
+    });
+    return s;
+  }
+
+  function normalizeSpacedNamesInText(text) {
+    if (!text) return '';
+    return String(text).replace(/(^|[\s\|\t\n])([가-힣])[ \t]+([가-힣])[ \t]+([가-힣])(?=$|[\s\|\t\n,\(\)])/g, '$1$2$3$4');
+  }
+
+  function extractTableRowsFromPdfItems(pdfItems, colSpecs, opts) {
+    const o = opts || {};
+    if (!Array.isArray(pdfItems) || !pdfItems.length || !Array.isArray(colSpecs) || !colSpecs.length) {
+      return { matched: false, rows: [] };
+    }
+
+    // 1. Group items into visual lines (y desc, x asc)
+    const items = pdfItems.filter(function (it) { return it && typeof it.str === 'string' && it.str.trim().length > 0; })
+      .map(function (it) {
+        const x = typeof it.x === 'number' ? it.x : 0;
+        const y = typeof it.y === 'number' ? it.y : 0;
+        const w = typeof it.w === 'number' ? it.w : 0;
+        const h = typeof it.h === 'number' ? it.h : 10;
+        return { str: it.str, x, y, w, h, cx: x + w / 2 };
+      });
+    if (!items.length) return { matched: false, rows: [] };
+
+    items.sort(function (a, b) {
+      if (Math.abs(a.y - b.y) > 3.5) return b.y - a.y;
+      return a.x - b.x;
+    });
+
+    const lines = [];
+    let curLine = [items[0]];
+    let curY = items[0].y;
+    for (let i = 1; i < items.length; i += 1) {
+      const it = items[i];
+      if (Math.abs(it.y - curY) <= 3.5) {
+        curLine.push(it);
+      } else {
+        lines.push({ y: curY, items: curLine.slice().sort(function (a, b) { return a.x - b.x; }) });
+        curLine = [it];
+        curY = it.y;
+      }
+    }
+    if (curLine.length) {
+      lines.push({ y: curY, items: curLine.slice().sort(function (a, b) { return a.x - b.x; }) });
+    }
+
+    function lineTextOf(ln) {
+      return ln.items.map(function (it) { return it.str; }).join(' ');
+    }
+
+    // Optional start heading cutoff
+    let startLineIdx = 0;
+    if (o.startHeadingRe) {
+      for (let i = 0; i < lines.length; i += 1) {
+        if (o.startHeadingRe.test(lineTextOf(lines[i]))) {
+          startLineIdx = i + 1;
+          break;
+        }
+      }
+    }
+
+    // Helper: merge adjacent items on same line within ~14px X-gap into header token chunks
+    function mergeLineClusters(lineItems) {
+      const clusters = [];
+      let cur = null;
+      for (let i = 0; i < lineItems.length; i += 1) {
+        const it = lineItems[i];
+        if (!cur) {
+          cur = { items: [it], minX: it.x, maxX: it.x + it.w, y: it.y };
+        } else {
+          const gap = it.x - cur.maxX;
+          if (gap <= 14) {
+            cur.items.push(it);
+            cur.maxX = Math.max(cur.maxX, it.x + it.w);
+          } else {
+            cur.str = cur.items.map(function (t) { return t.str; }).join('');
+            cur.cx = (cur.minX + cur.maxX) / 2;
+            clusters.push(cur);
+            cur = { items: [it], minX: it.x, maxX: it.x + it.w, y: it.y };
+          }
+        }
+      }
+      if (cur) {
+        cur.str = cur.items.map(function (t) { return t.str; }).join('');
+        cur.cx = (cur.minX + cur.maxX) / 2;
+        clusters.push(cur);
+      }
+      return clusters;
+    }
+
+    // 2. Find header band (1 to 3 consecutive visual lines) with >= minMatchedCols distinct colSpecs
+    const minCols = o.minMatchedCols || 3;
+    let bestBand = null;
+    for (let i = startLineIdx; i < lines.length; i += 1) {
+      if (o.stopHeadingRe && o.stopHeadingRe.test(lineTextOf(lines[i]))) break;
+      const winLines = lines.slice(i, Math.min(lines.length, i + 3));
+      const allClusters = [];
+      winLines.forEach(function (ln) {
+        mergeLineClusters(ln.items).forEach(function (cl) {
+          allClusters.push({ str: cl.str.replace(/\s+/g, ''), cx: cl.cx, y: cl.y });
+        });
+      });
+
+      const matched = {};
+      let matchCount = 0;
+      for (let ci = 0; ci < colSpecs.length; ci += 1) {
+        const spec = colSpecs[ci];
+        for (let ki = 0; ki < allClusters.length; ki += 1) {
+          const cl = allClusters[ki];
+          if (spec.headerRe.test(cl.str)) {
+            if (!matched[spec.key]) {
+              matched[spec.key] = { key: spec.key, cx: cl.cx, y: cl.y };
+              matchCount += 1;
+            }
+            break;
+          }
+        }
+      }
+      if (matchCount >= minCols) {
+        if (!bestBand || matchCount > bestBand.matchCount) {
+          const headerBottomY = Math.min.apply(null, Object.keys(matched).map(function (k) { return matched[k].y; }));
+          bestBand = { matchCount, matched, headerBottomY, lineIdx: i };
+          if (matchCount === colSpecs.length) break;
+        }
+      }
+    }
+
+    if (!bestBand) return { matched: false, rows: [] };
+
+    // 3. Sort matched columns by cx ascending & build midpoint X-boundaries
+    const cols = Object.keys(bestBand.matched).map(function (k) { return bestBand.matched[k]; });
+    cols.sort(function (a, b) { return a.cx - b.cx; });
+    const colBounds = cols.map(function (col, idx) {
+      const minX = idx === 0 ? -Infinity : (cols[idx - 1].cx + col.cx) / 2;
+      const maxX = idx === cols.length - 1 ? Infinity : (col.cx + cols[idx + 1].cx) / 2;
+      return { key: col.key, cx: col.cx, minX, maxX };
+    });
+
+    // 4. Determine body stop Y
+    let stopY = -Infinity;
+    for (let i = bestBand.lineIdx + 1; i < lines.length; i += 1) {
+      const ln = lines[i];
+      if (ln.y >= bestBand.headerBottomY - 2) continue;
+      const lt = lineTextOf(ln).trim();
+      if (o.stopHeadingRe && o.stopHeadingRe.test(lt)) {
+        stopY = ln.y;
+        break;
+      }
+      if (/^(?:계|합\s*계|소\s*계)\s*(?:$|\d+\s*명|\d+\s*건)/.test(lt)) {
+        stopY = ln.y;
+        break;
+      }
+    }
+
+    // 5. Collect body items & assign to column
+    const bodyItems = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if (it.y >= bestBand.headerBottomY - 2) continue;
+      if (stopY !== -Infinity && it.y <= stopY + 1) continue;
+      let colKey = colBounds[colBounds.length - 1].key;
+      for (let b = 0; b < colBounds.length; b += 1) {
+        if (it.cx >= colBounds[b].minX && it.cx < colBounds[b].maxX) {
+          colKey = colBounds[b].key;
+          break;
+        }
+      }
+      bodyItems.push(Object.assign({}, it, { colKey }));
+    }
+    if (!bodyItems.length) return { matched: true, rows: [] };
+
+    // 6. Pick anchor column with the most valid row anchors
+    const anchorKeys = Array.isArray(o.anchorKeys) && o.anchorKeys.length
+      ? o.anchorKeys
+      : cols.map(function (c) { return c.key; });
+
+    function isValidAnchorValue(key, txt) {
+      const clean = collapseKoreanSpaces(txt).replace(/\s+/g, '');
+      if (!clean) return false;
+      if (key === 'name') {
+        const bare = clean.replace(/\([가나다라]\)$/, '');
+        return isLikelyKoreanName(bare, { fromLabel: true });
+      }
+      if (key === 'category') {
+        return /^(?:국내|국외|해외)$/.test(clean);
+      }
+      if (key === 'period') {
+        return /(?:19|20)?\d{2}\.\d{1,2}(?:\.\d{1,2})?\.?\s*~/.test(txt);
+      }
+      if (key === 'grade') {
+        return /^(?:가|나|다|라|특급|고급|중급|초급)$/.test(clean);
+      }
+      if (key === 'rate') {
+        return /^(?:\d{1,3}%?)$/.test(clean);
+      }
+      if (key === 'score') {
+        return /^\d{1,3}(?:\(\d+\))?$/.test(clean);
+      }
+      return clean.length >= 1;
+    }
+
+    let bestAnchors = [];
+    for (let ai = 0; ai < anchorKeys.length; ai += 1) {
+      const aKey = anchorKeys[ai];
+      const colItems = bodyItems.filter(function (it) { return it.colKey === aKey; });
+      if (!colItems.length) continue;
+      colItems.sort(function (a, b) {
+        if (Math.abs(a.y - b.y) > 6) return b.y - a.y;
+        return a.x - b.x;
+      });
+      const clusters = [];
+      let curCl = [colItems[0]];
+      for (let k = 1; k < colItems.length; k += 1) {
+        if (Math.abs(colItems[k].y - curCl[curCl.length - 1].y) <= 6) {
+          curCl.push(colItems[k]);
+        } else {
+          clusters.push(curCl);
+          curCl = [colItems[k]];
+        }
+      }
+      if (curCl.length) clusters.push(curCl);
+
+      const candYs = [];
+      clusters.forEach(function (cl) {
+        const txt = cl.map(function (t) { return t.str; }).join(' ');
+        if (isValidAnchorValue(aKey, txt)) {
+          const avgY = cl.reduce(function (acc, t) { return acc + t.y; }, 0) / cl.length;
+          candYs.push(avgY);
+        }
+      });
+      if (candYs.length > bestAnchors.length) {
+        bestAnchors = candYs;
+      }
+    }
+
+    if (!bestAnchors.length) return { matched: true, rows: [] };
+    bestAnchors.sort(function (a, b) { return b - a; });
+
+    // Compute median gap between anchors to cap first/last row Voronoi extent
+    let maxHalfH = 45;
+    if (bestAnchors.length >= 2) {
+      const gaps = [];
+      for (let i = 1; i < bestAnchors.length; i += 1) {
+        gaps.push(bestAnchors[i - 1] - bestAnchors[i]);
+      }
+      gaps.sort(function (a, b) { return a - b; });
+      const medianGap = gaps[Math.floor(gaps.length / 2)];
+      maxHalfH = Math.max(18, Math.min(80, medianGap * 0.65));
+    }
+
+    // 7. Assign each body item to nearest anchor Y (Voronoi)
+    const rowBuckets = bestAnchors.map(function () { return {}; });
+    bodyItems.forEach(function (it) {
+      let bestIdx = 0;
+      let bestDist = Math.abs(it.y - bestAnchors[0]);
+      for (let r = 1; r < bestAnchors.length; r += 1) {
+        const d = Math.abs(it.y - bestAnchors[r]);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = r;
+        }
+      }
+      if ((bestIdx === 0 || bestIdx === bestAnchors.length - 1) && bestDist > maxHalfH) return;
+      const b = rowBuckets[bestIdx];
+      if (!b[it.colKey]) b[it.colKey] = [];
+      b[it.colKey].push(it);
+    });
+
+    // 8. Join items inside each cell cleanly (y desc, x asc)
+    const rows = rowBuckets.map(function (bucket) {
+      const row = {};
+      const allRowParts = [];
+      colBounds.forEach(function (cb) {
+        const cellItems = bucket[cb.key] || [];
+        if (!cellItems.length) {
+          row[cb.key] = '';
+          return;
+        }
+        cellItems.sort(function (a, b) {
+          if (Math.abs(a.y - b.y) > 3.5) return b.y - a.y;
+          return a.x - b.x;
+        });
+        let joined = '';
+        for (let i = 0; i < cellItems.length; i += 1) {
+          const cur = cellItems[i];
+          if (i === 0) {
+            joined += cur.str;
+          } else {
+            const prev = cellItems[i - 1];
+            if (Math.abs(cur.y - prev.y) > 3.5) {
+              joined += ' ' + cur.str;
+            } else {
+              const gap = cur.x - (prev.x + prev.w);
+              joined += (gap > 2 && !joined.endsWith(' ') && !cur.str.startsWith(' ')) ? (' ' + cur.str) : cur.str;
+            }
+          }
+        }
+        const cleaned = joined.replace(/\s+/g, ' ').trim();
+        row[cb.key] = cleaned;
+        if (cleaned) allRowParts.push(cleaned);
+      });
+      row._rawRowText = allRowParts.join(' | ');
+      return row;
+    }).filter(function (r) { return !!r._rawRowText; });
+
+    return { matched: true, rows };
   }
 
   const EDUCATION_KEYWORDS = [
@@ -186,10 +535,12 @@
         doc,
         fileName: doc.fileName || '',
         pageNumber: pg.pageNumber || 1,
+        rawText: pg.text || '',
         text: stripTocBlock(pg.text || ''),
         hasEmbeddedImage: !!pg.hasEmbeddedImage,
         isScanned: !!pg.isScanned,
-        ocrApplied: !!pg.ocrApplied
+        ocrApplied: !!pg.ocrApplied,
+        pdfItems: Array.isArray(pg.pdfItems) ? pg.pdfItems : null
       };
     });
   }
@@ -197,32 +548,38 @@
   function extractPersonResumeBlocks(combinedBody, people) {
     const blocks = {};
     if (!combinedBody || !people || !people.length) return blocks;
-    const normBody = combinedBody.replace(/([가-힣])[ \t]([가-힣])[ \t]([가-힣])(?=[ \t\|\n]|$)/g, '$1$2$3');
-    const startSearch = normBody.search(/(?:이\s*력\s*사\s*항|개\s*인\s*별\s*이\s*력|참\s*여\s*인\s*력\s*이\s*력|상\s*세\s*경\s*력)/);
-    const baseText = startSearch >= 0 ? normBody.slice(startSearch) : normBody;
-    const majorStopRe = /\n\s*(?:\[?\s*별지\s*제?\s*(?:[4-9]|\d{2})\s*호|주요사업실적|유사용역\s*수행실적\s*총괄|용역이행실적증명서|실적증명서|이행실적증명서|수행실적증명서|경영상태|신용평가등급확인서|행정처분확인서|재\s*직\s*증\s*명\s*서|4\s*대\s*(?:사회\s*)?보험|사\s*업\s*장\s*가\s*입\s*자\s*명\s*부|경\s*력\s*증\s*명\s*서|자\s*격\s*증\s*사\s*본|졸\s*업\s*증\s*명\s*서|학\s*력\s*증\s*명\s*서|학\s*위\s*수\s*여\s*증\s*명\s*서)/;
-
-    // Collect anchor positions for each person (prefer heading/label style like "성명: 홍길동")
-    const anchors = people.map(function (p) {
-      const labelRe = new RegExp('(?:성\\s*명|이\\s*름)\\s*[:：\\|\\n]?\\s*' + p.name);
-      const lm = baseText.match(labelRe);
-      let pos = lm ? lm.index : baseText.indexOf(p.name);
-      // Fallback: search full body if not found after resume header
-      if (pos < 0) {
-        const lm2 = normBody.match(labelRe);
-        if (lm2) {
-          return { name: p.name, text: normBody, pos: lm2.index };
-        }
-        return { name: p.name, text: normBody, pos: normBody.indexOf(p.name) };
+    const normBody = normalizeSpacedNamesInText(combinedBody);
+    let startSearch = normBody.search(/(?:참\s*여\s*인\s*력\s*이\s*력|개\s*인\s*별\s*이\s*력|기\s*술\s*자\s*이\s*력|이\s*력\s*사\s*항|상\s*세\s*경\s*력)/);
+    let hasResumeHeader = startSearch >= 0;
+    if (startSearch < 0) {
+      const org2M = normBody.match(/2\s*[.\)]\s*사\s*업\s*수\s*행\s*조\s*직/);
+      if (org2M) {
+        startSearch = org2M.index + org2M[0].length;
+        hasResumeHeader = true;
       }
-      return { name: p.name, text: baseText, pos };
-    }).filter(function (a) { return a.pos >= 0; });
+    }
+    const baseText = startSearch >= 0 ? normBody.slice(startSearch) : normBody;
+    const majorStopRe = /\n\s*(?:\[?\s*별지\s*제?\s*(?:[4-9]|\d{2})\s*호|자\s*기\s*평\s*가\s*서|사\s*업\s*책\s*임\s*자\s*\(\s*PM\s*\)\s*수\s*행\s*사\s*업|확\s*인\s*[·‧ㆍ]?\s*서\s*약|주요사업실적|유사용역\s*수행실적\s*총괄|용역이행실적증명서|실적증명서|이행실적증명서|수행실적증명서|경영상태|신용평가등급확인서|행정처분확인서|재\s*직\s*증\s*명\s*서|4\s*대\s*(?:사회\s*)?보험|사\s*업\s*장\s*가\s*입\s*자\s*명\s*부|경\s*력\s*증\s*명\s*서|자\s*격\s*증\s*사\s*본|졸\s*업\s*증\s*명\s*서|학\s*력\s*증\s*명\s*서|학\s*위\s*수\s*여\s*증\s*명\s*서)/;
 
-    // Group by text reference and sort by position
+    // Collect anchor positions ONLY inside the resume section when an 이력사항 heading exists
+    const anchors = people.map(function (p) {
+      const labelRe = new RegExp('(?:성\\s*명|이\\s*름)\\s*[:：\\|\\t\\n]?\\s*' + p.name + '(?:\\s*\\([가나다라]\\))?');
+      const lm = baseText.match(labelRe);
+      if (lm) {
+        return { name: p.name, text: baseText, pos: lm.index };
+      }
+      if (hasResumeHeader) {
+        // Strictly do not fall back before the resume section heading!
+        return null;
+      }
+      const pos = baseText.indexOf(p.name);
+      return pos >= 0 ? { name: p.name, text: baseText, pos } : null;
+    }).filter(Boolean);
+
     anchors.sort(function (a, b) { return a.pos - b.pos; });
     for (let i = 0; i < anchors.length; i += 1) {
       const cur = anchors[i];
-      let endPos = Math.min(cur.text.length, cur.pos + 4000);
+      let endPos = Math.min(cur.text.length, cur.pos + 20000);
       for (let j = i + 1; j < anchors.length; j += 1) {
         if (anchors[j].text === cur.text && anchors[j].pos > cur.pos + 20) {
           endPos = Math.min(endPos, anchors[j].pos);
@@ -248,8 +605,7 @@
   function validatePersonCareerPeriods(personBlock) {
     const issues = [];
     const text = String(personBlock || '');
-    const tok = '(?:(?:19|20)\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*일?|\\s*월?)?|현재|재직중|진행중)';
-    const rangeRe = new RegExp('((?:19|20)\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*일?|\\s*월?)?)\\s*(?:~|∼|–|부터|\\s-\\s)\\s*(' + tok + ')', 'g');
+    const rangeRe = new RegExp(FLEX_DATE_RANGE_SRC, 'g');
 
     const validRanges = [];
     let rawRangeCount = 0;
@@ -294,29 +650,66 @@
     }
 
     // Split into top header slice (before first career date range) and body slice
-    const topSlice = firstRangeIndex >= 0 ? text.slice(0, firstRangeIndex) : text.slice(0, 400);
+    const topSlice = firstRangeIndex >= 0 ? text.slice(0, firstRangeIndex) : text.slice(0, 450);
 
-    // Extract stated total career from topSlice (supports N년 M개월, N년, AND standalone N개월 e.g. 126개월)
-    let topStatedMonths = null;
-    let statedText = '';
-    const statedYM = topSlice.match(/(?:총\s*)?(?:경\s*력(?:\s*기\s*간)?|근\s*무\s*기\s*간|참\s*여\s*기\s*간)\s*[:：\|]?\s*(\d{1,2})\s*년(?:\s*(\d{1,2})\s*개월)?/);
+    // Extract top stated work career ("해당분야 근무경력 | 16년 11개월") and cumulative ("참여기간 (과업참여누적) | 203개월")
+    let topWorkMonths = null;
+    let topWorkText = '';
+    const statedYM = topSlice.match(/(?:해당\s*분야\s*)?(?:총\s*)?(?:근\s*무\s*경\s*력|경\s*력(?:\s*기\s*간)?)\s*[:：\|]?\s*(\d{1,2})\s*년(?:\s*(\d{1,2})\s*개월)?/);
     if (statedYM) {
       const sy = parseInt(statedYM[1], 10);
       const sm = statedYM[2] ? parseInt(statedYM[2], 10) : 0;
-      topStatedMonths = sy * 12 + sm;
-      statedText = `${sy}년 ${sm}개월`;
+      topWorkMonths = sy * 12 + sm;
+      topWorkText = `${sy}년 ${sm}개월`;
     } else {
-      const statedMon = topSlice.match(/(?:총\s*)?(?:경\s*력(?:\s*기\s*간)?|근\s*무\s*기\s*간|참\s*여\s*기\s*간)\s*[:：\|]?\s*(\d{1,3})\s*개월/);
+      const statedMon = topSlice.match(/(?:해당\s*분야\s*)?(?:총\s*)?(?:근\s*무\s*경\s*력|경\s*력(?:\s*기\s*간)?)\s*[:：\|]?\s*(\d{1,3})\s*개월/);
       if (statedMon) {
-        topStatedMonths = parseInt(statedMon[1], 10);
-        statedText = `${topStatedMonths}개월`;
+        topWorkMonths = parseInt(statedMon[1], 10);
+        topWorkText = `${topWorkMonths}개월`;
       } else {
         const gradeLineMatch = topSlice.match(/(?:특급|고급|중급|초급)[^\n]{0,25}?(\d{1,2})\s*년(?:\s*(\d{1,2})\s*개월)?/);
         if (gradeLineMatch) {
           const sy = parseInt(gradeLineMatch[1], 10);
           const sm = gradeLineMatch[2] ? parseInt(gradeLineMatch[2], 10) : 0;
-          topStatedMonths = sy * 12 + sm;
-          statedText = `${sy}년 ${sm}개월`;
+          topWorkMonths = sy * 12 + sm;
+          topWorkText = `${sy}년 ${sm}개월`;
+        }
+      }
+    }
+
+    let topCumulMonths = null;
+    const cumulMatch = topSlice.match(/참\s*여\s*기\s*간\s*\(?\s*과\s*업\s*참\s*여\s*누\s*적\s*\)?\s*[:：\|]?\s*(\d{1,3})\s*개월/);
+    if (cumulMatch) {
+      topCumulMonths = parseInt(cumulMatch[1], 10);
+    }
+
+    let topStatedMonths = topWorkMonths != null ? topWorkMonths : topCumulMonths;
+    let statedText = topWorkText || (topCumulMonths != null ? `${topCumulMonths}개월` : '');
+
+    // Extract explicit per-row "누적 참여기간 (개월)" sum from career lines after the header
+    let explicitRowMonthsSum = 0;
+    let explicitRowCount = 0;
+    let statedTableSum = null;
+    const bodyLines = text.split('\n');
+    const rowRangeRe = new RegExp(FLEX_DATE_RANGE_SRC);
+    for (let li = 0; li < bodyLines.length; li += 1) {
+      const ln = bodyLines[li].trim();
+      if (!ln) continue;
+      if (/^합\s*계(?:\s|$|\|)/.test(ln)) {
+        const hm = ln.match(/(\d{1,3})/);
+        if (hm) statedTableSum = parseInt(hm[1], 10);
+        continue;
+      }
+      if (/참\s*여\s*기\s*간\s*중\s*복/.test(ln)) continue;
+      const rm = ln.match(rowRangeRe);
+      if (!rm) continue;
+      const afterRange = ln.slice(rm.index + rm[0].length);
+      const mm = afterRange.match(/(?:^|[\s\|,])(\d{1,3})\s*개월(?=$|[\s\|,])/);
+      if (mm) {
+        const val = parseInt(mm[1], 10);
+        if (val > 0 && val <= 360) {
+          explicitRowMonthsSum += val;
+          explicitRowCount += 1;
         }
       }
     }
@@ -331,6 +724,19 @@
     } else if (rawRangeCount === 0 && topStatedMonths == null) {
       issues.push('경력기간 미기재');
       status = 'warn';
+    } else if (topWorkMonths != null && explicitRowCount >= 2) {
+      if (Math.abs(topWorkMonths - explicitRowMonthsSum) > 2) {
+        status = 'fail';
+        issues.push(`경력기간 상이: 상단 근무경력(${formatMonthsKo(topWorkMonths)}=${topWorkMonths}개월) ≠ 이력 누적 합계(${formatMonthsKo(explicitRowMonthsSum)}=${explicitRowMonthsSum}개월)`);
+      } else if (topCumulMonths != null && Math.abs(topWorkMonths - topCumulMonths) > 2) {
+        status = 'fail';
+        issues.push(`경력기간 상이: 상단 근무경력(${formatMonthsKo(topWorkMonths)}=${topWorkMonths}개월) ≠ 상단 누적참여기간(${topCumulMonths}개월)`);
+      } else if (statedTableSum != null && Math.abs(topWorkMonths - statedTableSum) > 2) {
+        status = 'fail';
+        issues.push(`경력기간 상이: 상단 근무경력(${formatMonthsKo(topWorkMonths)}=${topWorkMonths}개월) ≠ 표 합계(${statedTableSum}개월)`);
+      } else {
+        status = 'ok';
+      }
     } else if (topStatedMonths != null && validRanges.length > 0) {
       const diffRaw = Math.abs(topStatedMonths - rawSumMonths);
       const diffMerged = Math.abs(topStatedMonths - mergedMonths);
@@ -346,6 +752,8 @@
     let summary = '';
     if (status === 'fail') {
       summary = issues[0];
+    } else if (topWorkMonths != null && explicitRowCount >= 2) {
+      summary = `일치 (상단 ${formatMonthsKo(topWorkMonths)} / 이력 누적 ${explicitRowMonthsSum}개월)`;
     } else if (topStatedMonths != null && validRanges.length > 0) {
       const dedupNote = mergedMonths !== rawSumMonths ? ` · 중복제외 ${mergedYearsText}` : '';
       summary = `일치 (상단 ${statedText} / 합계 ${rawSumText}${dedupNote})`;
@@ -365,6 +773,10 @@
       rawSumText,
       mergedMonths,
       mergedYearsText,
+      explicitRowMonthsSum,
+      explicitRowCount,
+      topWorkMonths,
+      topCumulMonths,
       topStatedMonths,
       statedYears: statedText,
       issues
@@ -394,7 +806,7 @@
     // Preserve years (2023년/2024년), phases (1차/2차/1단계), and action nouns (구축/고도화/유지보수/운영)
     return String(title || '')
       .replace(/^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[\-·•*])\s*/, '')
-      .replace(/(?:19|20)\d{2}[.\-\/년]\s*\d{1,2}(?:[.\-\/월]\s*\d{1,2}일?)?\s*(?:~|∼|–|-|부터)\s*(?:(?:19|20)\d{2}[.\-\/년]\s*\d{1,2}(?:[.\-\/월]\s*\d{1,2}일?)?|현재)/g, '')
+      .replace(new RegExp(FLEX_DATE_RANGE_SRC, 'g'), '')
       .replace(/[\[\]().,:：·\-_/]/g, '')
       .replace(/\s+/g, '')
       .toLowerCase();
@@ -402,7 +814,7 @@
 
   function parsePeriodSpan(periodStr) {
     if (!periodStr) return null;
-    const m = String(periodStr).match(/((?:19|20)\d{2}\s*[.\-\/년]\s*\d{1,2}(?:\s*[.\-\/월]\s*\d{1,2}\s*일?|\s*월?)?)\s*(?:~|∼|–|부터|\s-\s)\s*((?:19|20)\d{2}\s*[.\-\/년]\s*\d{1,2}(?:\s*[.\-\/월]\s*\d{1,2}\s*일?|\s*월?)?|현재|재직중|진행중)/);
+    const m = String(periodStr).match(FLEX_DATE_RANGE_RE);
     if (!m) return null;
     const s = parseStartOrEndYM(m[1], false);
     const e = parseStartOrEndYM(m[2], true);
@@ -413,9 +825,9 @@
   function extractPersonProjectsAndDuplicates(personBlock) {
     const lines = String(personBlock || '').split('\n');
     const projects = [];
-    const projKeywordRe = /(?:용역|사업|구축|고도화|개발|유지보수|유지관리|운영|시스템|플랫폼|포털|개편|컨설팅|설계|고도화)/;
-    const periodRe = /((?:19|20)\d{2}\s*[.\-\/년]\s*\d{1,2}(?:\s*[.\-\/월]\s*\d{1,2}\s*일?)?\s*(?:~|∼|–|부터|\s-\s)\s*(?:(?:19|20)\d{2}\s*[.\-\/년]\s*\d{1,2}(?:\s*[.\-\/월]\s*\d{1,2}\s*일?)?|현재|재직중|진행중))/;
-    const skipLineRe = /^(?:성\s*명|이\s*름|소\s*속|직\s*위|직\s*책|기술\s*등급|자\s*격\s*증|학\s*력|재직증명서|경력증명서|4대보험|개인별\s*이력|참여인력\s*이력|\[?\s*별지|목\s*차|※)/;
+    const projKeywordRe = /(?:용역|사업|구축|고도화|개발|유지보수|유지관리|운영|시스템|플랫폼|포털|개편|컨설팅|설계|계획|매입|연구|교육|제작|정비|조사)/;
+    const periodRe = new RegExp('(' + FLEX_DATE_RANGE_SRC + ')');
+    const skipLineRe = /^(?:성\s*명|이\s*름|소\s*속|직\s*위|직\s*책|기술\s*등급|자\s*격\s*증|학\s*력|재직증명서|경력증명서|4대보험|개인별\s*이력|참여인력\s*이력|본\s*용\s*역\s*참\s*여|합\s*계|경\s*력\s*$|사\s*업\s*명\s*\||\[?\s*별지|목\s*차|※)/;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i].trim();
@@ -429,28 +841,28 @@
 
       const parts = line.split(/\s*\|\s*/).map(function (s) { return s.trim(); }).filter(Boolean);
       let title = parts[0] || line;
-      let period = pMatch ? pMatch[1].trim() : '';
+      let period = pMatch ? cleanTableCell(pMatch[1]) : '';
       let client = '';
 
       if (parts.length >= 2) {
         // Identify which column is title, period, client
         title = parts.find(function (p) { return projKeywordRe.test(p) && !periodRe.test(p); }) || parts[0];
         const clientCand = parts.find(function (p) {
-          return p !== title && !periodRe.test(p) && /(?:원|청|부|시|구|군|공사|공단|대학교|은행|재단|협회|센터|연구소|진흥원|한국|국립|서울|경기|부산)$/.test(p);
+          return p !== title && !periodRe.test(p) && /(?:원|청|부|시|구|군|공사|공단|대학교|은행|재단|협회|센터|연구소|진흥원|한국|국립|서울|경기|부산|지사|본부)$/.test(p);
         });
         if (clientCand) client = clientCand;
       } else {
         title = line.replace(periodRe, '').replace(/\([^)]*(?:억|만|%|담당|PM|PL)[^)]*\)/g, '').trim();
       }
-      title = title.replace(/^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[\-·•*])\s*/, '').replace(/[|:：,\-]+$/g, '').trim();
-      if (title.length < 4 || /^(?:유사\s*사업|수행\s*실적|참여\s*용역|담당\s*업무|주요\s*경력)/.test(title)) continue;
+      title = cleanTableCell(title).replace(/^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[\-·•*])\s*/, '').replace(/[|:：,\-]+$/g, '').trim();
+      if (title.length < 4 || /^(?:유사\s*사업|수행\s*실적|참여\s*용역|담당\s*업무|주요\s*경력|참여\s*기간\s*중복)/.test(title)) continue;
       // Filter out project-name header lines referencing the bid itself
-      if (/정량\s*(?:적\s*)?제안서/.test(title)) continue;
+      if (/정량\s*(?:적\s*)?(?:제안서|보고서)/.test(title)) continue;
 
       projects.push({ title: title.slice(0, 60), period, client, rawLine: line });
     }
 
-    // Strict duplicate detection: exact normalized title match AND non-disjoint periods
+    // Strict duplicate detection: exact normalized title match AND overlapping periods (boundary-touching allowed)
     const clusters = [];
     for (let i = 0; i < projects.length; i += 1) {
       const p = projects[i];
@@ -460,10 +872,10 @@
       let matched = null;
       for (let c = 0; c < clusters.length; c += 1) {
         if (clusters[c].norm !== norm) continue;
-        // If both have valid disjoint periods, treat as separate annual/renewal contracts
+        // If both have valid disjoint or boundary-touching consecutive periods, treat as separate contracts
         if (span && clusters[c].spans.length > 0) {
           const allDisjoint = clusters[c].spans.every(function (cs) {
-            return span.eIdx < cs.sIdx || cs.eIdx < span.sIdx;
+            return span.eIdx <= cs.sIdx || cs.eIdx <= span.sIdx;
           });
           if (allDisjoint) continue;
         }
@@ -495,10 +907,9 @@
     const seenMatchedPage = new Set();
 
     function pushKeyProj(personName, proj, isFinalCompleted) {
-      const cleanTitle = String(proj.title || '')
-        .replace(/\(\s*(?:최\s*종\s*완\s*료|진\s*행\s*중|완\s*료\s*예\s*정|완\s*료)\s*\)/g, '')
-        .replace(/최\s*종\s*완\s*료/g, '')
-        .trim();
+      const cleanTitle = cleanTableCell(String(proj.title || '')
+        .replace(/\(\s*(?:최\s*종[\s\/·]*완\s*료|진\s*행\s*중|완\s*료\s*예\s*정|완\s*료)\s*\)/g, '')
+        .replace(/최\s*종[\s\/·]*완\s*료/g, ''));
       const norm = normalizeProjectTitleKey(cleanTitle);
       if (norm.length < 4) return;
       const key = `${personName || '미지정'}|${norm}`;
@@ -510,8 +921,8 @@
       const rec = {
         personName: personName || '핵심인력(PM)',
         projectName: cleanTitle || proj.title,
-        period: proj.period || '',
-        client: proj.client || '',
+        period: cleanTableCell(proj.period || ''),
+        client: cleanTableCell(proj.client || ''),
         isFinalCompleted: !!isFinalCompleted
       };
       seenMap.set(key, rec);
@@ -520,32 +931,149 @@
 
     const kpDedicatedHeadingRe = /(?:(?:핵\s*심\s*(?:투\s*입|참\s*여)?\s*인\s*력|주\s*요\s*(?:투\s*입|참\s*여)\s*인\s*력|사\s*업\s*책\s*임\s*자|핵\s*심\s*인\s*력|\(\s*PM\s*\))[^\n]{0,30}(?:유\s*사\s*(?:사\s*업|용\s*역)|수\s*행\s*실\s*적)|(?:^|\n)\s*(?:\d+[.\)]|[가-하]\.|[■□●○▪▫\-·*])?\s*PM\s*(?:유\s*사\s*(?:사\s*업|용\s*역)|수\s*행\s*실\s*적))/i;
     const isResumePageRe = /(?:참\s*여\s*인\s*력\s*이\s*력|개\s*인\s*별\s*이\s*력|기\s*술\s*자\s*이\s*력|이\s*력\s*사\s*항)/;
+    const isResumeContPageRe = /(?:누\s*적\s*참\s*여\s*기\s*간|참\s*여\s*기\s*간\s*중\s*복|해\s*당\s*분\s*야\s*근\s*무\s*경\s*력|본\s*용\s*역\s*참\s*여\s*임\s*무)/;
     const hasResumeBioFieldsRe = /(?:생\s*년\s*월\s*일|최\s*종\s*학\s*력|학\s*교\s*명|본\s*사\s*업\s*참\s*여\s*임\s*무)/;
-    const isCertPageRe = /^\s*(?:\[?\s*별지[^\n]*\n)?[^\n]{0,40}(?:용\s*역\s*이\s*행\s*실\s*적\s*증\s*명\s*서|실\s*적\s*증\s*명\s*서|경\s*력\s*증\s*명\s*서|재\s*직\s*증\s*명\s*서|4\s*대\s*(?:사회\s*)?보험|졸\s*업\s*증\s*명\s*서|신\s*용\s*평\s*가\s*등\s*급\s*확\s*인\s*서)/;
-    const kpSliceStopRe = /\n\s*(?:\[\d+쪽|참\s*여\s*인\s*력\s*이\s*력|개\s*인\s*별\s*이\s*력|이\s*력\s*사\s*항|경\s*력\s*사\s*항|용\s*역\s*이\s*행\s*실\s*적\s*증\s*명\s*서|실\s*적\s*증\s*명\s*서|경\s*영\s*상\s*태|경\s*영\s*실\s*태|신용평가등급확인서|행정처분확인서|\[?\s*별지\s*제?\s*(?:[4-9]|\d{2})\s*호)/;
+    const isCertPageRe = /^\s*(?:\[?\s*별지[^\n]*\n)?[^\n]{0,40}(?:용\s*역\s*(?:이\s*행|수\s*행)?\s*실\s*적\s*증\s*명\s*서|실\s*적\s*증\s*명\s*서|경\s*력\s*증\s*명\s*서|재\s*직\s*증\s*명\s*서|4\s*대\s*(?:사회\s*)?보험|졸\s*업\s*증\s*명\s*서|신\s*용\s*평\s*가\s*등\s*급\s*확\s*인\s*서)/;
+    const kpSliceStopRe = /\n\s*(?:\[\d+쪽|조\s*직\s*및\s*인\s*원|1\s*[.\)]\s*제\s*안\s*업\s*체|2\s*[.\)]\s*사\s*업\s*수\s*행|자\s*기\s*평\s*가\s*서|사\s*업\s*책\s*임\s*자\s*\(\s*PM\s*\)\s*수\s*행\s*사\s*업|참\s*여\s*인\s*력\s*이\s*력|개\s*인\s*별\s*이\s*력|이\s*력\s*사\s*항|경\s*력\s*사\s*항|용\s*역\s*(?:이\s*행|수\s*행)?\s*실\s*적\s*증\s*명\s*서|실\s*적\s*증\s*명\s*서|경\s*영\s*상\s*태|경\s*영\s*실\s*태|신\s*용\s*평\s*가|행\s*정\s*처\s*분\s*확\s*인\s*서|\[?\s*별지\s*제?\s*(?:[4-9]|\d{2})\s*호)/;
+    const finalCompletedRe = /최\s*종[\s\/·]*완\s*료/;
 
-    function parseKpLines(kpLines) {
+    const kpColSpecs = [
+      { key: 'category', headerRe: /^구분$/ },
+      { key: 'name', headerRe: /^(?:성명|이름)$/ },
+      { key: 'project', headerRe: /(?:용역명|사업명|과업명)/ },
+      { key: 'duty', headerRe: /(?:수행.*업무|담당업무)/ },
+      { key: 'period', headerRe: /(?:투입기간|수행기간|사업기간|참여기간|기간)/ },
+      { key: 'client', headerRe: /(?:발주처|발주기관)/ },
+      { key: 'contact', headerRe: /(?:담당자|연락처)/ },
+      { key: 'note', headerRe: /(?:비고|완료|상태)/ }
+    ];
+
+    function normalizeKpPeriod(raw) {
+      const cleaned = cleanTableCell(raw);
+      const rm = cleaned.match(FLEX_DATE_RANGE_RE);
+      return rm ? rm[0].replace(/\s+/g, ' ').trim() : cleaned;
+    }
+
+    function resolvePersonFromText(txt) {
+      const collapsed = collapseKoreanSpaces(cleanTableCell(txt));
+      const hit = (people || []).find(function (p) { return collapsed.indexOf(p.name) >= 0; });
+      if (hit) return hit.name;
+      const bare = collapsed.replace(/\([가나다라]\)$/, '').replace(/\s+/g, '');
+      if (isLikelyKoreanName(bare, { fromLabel: true })) return bare;
+      return '핵심인력(PM)';
+    }
+
+    function parseKpFromPipeLines(lines) {
+      let headerIdx = -1;
+      let colMap = null;
+      for (let i = 0; i < lines.length; i += 1) {
+        const ln = lines[i].trim();
+        if (ln.indexOf('|') < 0) continue;
+        const cells = ln.split(/\s*\|\s*/).map(function (c) { return c.replace(/\s+/g, '').trim(); });
+        const projIdx = cells.findIndex(function (c) { return /(?:용역명|사업명|과업명)/.test(c); });
+        if (projIdx >= 0 && cells.length >= 3) {
+          headerIdx = i;
+          colMap = {
+            nameIdx: cells.findIndex(function (c) { return /^(?:성명|이름)$/.test(c); }),
+            projIdx,
+            periodIdx: cells.findIndex(function (c) { return /(?:투입기간|수행기간|사업기간|기간)/.test(c); }),
+            clientIdx: cells.findIndex(function (c) { return /(?:발주처|발주기관)/.test(c); }),
+            noteIdx: cells.findIndex(function (c) { return /(?:비고|상태|완료여부)/.test(c); })
+          };
+          break;
+        }
+      }
+
+      if (headerIdx >= 0 && colMap) {
+        for (let i = headerIdx + 1; i < lines.length && entries.length < 10; i += 1) {
+          const ln = lines[i].trim();
+          if (!ln || ln.indexOf('|') < 0) continue;
+          const cells = ln.split(/\s*\|\s*/).map(function (c) { return c.trim(); });
+          if (cells.length <= colMap.projIdx) continue;
+          const rawProj = cleanTableCell(cells[colMap.projIdx]);
+          if (!rawProj || /^(?:용\s*역\s*명|사\s*업\s*명|소\s*계|합\s*계|유\s*사\s*사\s*업)/.test(rawProj)) continue;
+          const personName = colMap.nameIdx >= 0 && cells[colMap.nameIdx]
+            ? resolvePersonFromText(cells[colMap.nameIdx])
+            : resolvePersonFromText(ln);
+          const period = colMap.periodIdx >= 0 ? normalizeKpPeriod(cells[colMap.periodIdx] || '') : '';
+          const client = colMap.clientIdx >= 0 ? cleanTableCell(cells[colMap.clientIdx] || '') : '';
+          const noteText = colMap.noteIdx >= 0 ? (cells[colMap.noteIdx] || '') : '';
+          const isFinalCompleted = finalCompletedRe.test(noteText + ' ' + rawProj + ' ' + ln);
+          pushKeyProj(personName, { title: rawProj, period, client }, isFinalCompleted);
+        }
+        return entries.length;
+      }
+
+      // Headerless pipe rows (e.g. "홍길동 | 스마트 민원포털 구축 사업 | 2022.01 ~ 2023.12 | 행정안전부 | (최종완료)")
+      for (let i = 1; i < lines.length && entries.length < 10; i += 1) {
+        const ln = lines[i].trim();
+        if (!ln || ln.indexOf('|') < 0) continue;
+        const cells = ln.split(/\s*\|\s*/).map(function (c) { return cleanTableCell(c); }).filter(Boolean);
+        if (cells.length < 2) continue;
+        if (/^(?:유사\s*사업|구분|성명|용역명|사업명)/.test(cells[0].replace(/\s+/g, ''))) continue;
+        const isFinalCompleted = finalCompletedRe.test(ln);
+        const periodCell = cells.find(function (c) { return FLEX_DATE_RANGE_RE.test(c); }) || '';
+        const personCell = cells.find(function (c) {
+          return (people || []).some(function (p) { return p.name === c; }) || isLikelyKoreanName(c, { fromLabel: true });
+        }) || '';
+        const projCell = cells.find(function (c) {
+          return c !== periodCell && c !== personCell && /(?:용역|사업|구축|고도화|개발|유지보수|유지관리|운영|시스템|플랫폼|포털|개편|컨설팅|설계|계획)/.test(c);
+        }) || '';
+        const clientCell = cells.find(function (c) {
+          return c !== periodCell && c !== personCell && c !== projCell && !/최종|진행중|국내|국외/.test(c) && /(?:원|청|부|시|구|군|공사|공단|대학교|은행|재단|협회|센터|연구소|진흥원|본부|지사)$/.test(c);
+        }) || '';
+        if (!projCell) continue;
+        pushKeyProj(personCell || '핵심인력(PM)', {
+          title: projCell,
+          period: periodCell ? normalizeKpPeriod(periodCell) : '',
+          client: clientCell
+        }, isFinalCompleted);
+      }
+      return entries.length;
+    }
+
+    function parseKpFromPlainLines(kpLines) {
+      // Merge up to 3 wrapped continuation lines per project row (handles "(최종\n완료)", "18.06.11.~\n18.12.07.")
+      const mergedRows = [];
+      const rowStartRe = /^(?:국내|국외|해외)\b/;
       for (let i = 1; i < kpLines.length; i += 1) {
-        if (entries.length >= 10) break;
         const ln = kpLines[i].trim();
         if (!ln) continue;
-        // Support 2-line wrapped PDF table rows (date range or status tag on next line)
-        let rowText = ln;
-        if (i + 1 < kpLines.length) {
-          const nxt = kpLines[i + 1].trim();
-          const hasDateOrTag = /(?:19|20)\d{2}[.\-\/년]\s*\d{1,2}\s*(?:~|∼|–|-|부터)/.test(nxt) || /(?:최\s*종\s*완\s*료|진\s*행\s*중|완\s*료\s*예\s*정)/.test(nxt);
-          const hasNewProj = /(?:용역|사업|구축|개발|유지보수|고도화|플랫폼|포털|시스템)/.test(nxt);
-          if (nxt && hasDateOrTag && !hasNewProj) {
-            rowText = `${ln} | ${nxt}`;
-            i += 1;
-          }
+        if (/^(?:유\s*사\s*사\s*업\s*수\s*행\s*실\s*적|구\s*분\s+성\s*명)/.test(ln)) continue;
+        const isCont = mergedRows.length > 0 && !rowStartRe.test(ln) && (
+          /^(?:완료\)?|진행중\)?|최종|\(최종|\(진행)/.test(ln) ||
+          /^(?:19|20)?\d{2}\.\d{1,2}(?:\.\d{1,2})?\.?$/.test(ln) ||
+          /^\(\d{2,3}-\d{3,4}-\d{4}\)$/.test(ln) ||
+          (!FLEX_DATE_RANGE_RE.test(ln) && !/(?:국내|국외|해외)/.test(ln) && ln.length <= 24)
+        );
+        if (isCont && mergedRows[mergedRows.length - 1]._merges < 3) {
+          mergedRows[mergedRows.length - 1].text += ' ' + ln;
+          mergedRows[mergedRows.length - 1]._merges += 1;
+        } else {
+          mergedRows.push({ text: ln, _merges: 0 });
         }
-        const isFinalCompleted = /최\s*종\s*완\s*료/.test(rowText);
+      }
+
+      for (let i = 0; i < mergedRows.length && entries.length < 10; i += 1) {
+        const rowText = mergedRows[i].text;
+        const isFinalCompleted = finalCompletedRe.test(rowText);
         const hitPerson = (people || []).find(function (p) { return rowText.indexOf(p.name) >= 0; });
         const extracted = extractPersonProjectsAndDuplicates(rowText);
         extracted.projects.forEach(function (pr) {
           pushKeyProj(hitPerson ? hitPerson.name : '핵심인력(PM)', pr, isFinalCompleted);
         });
+      }
+    }
+
+    function parseKpSlice(kpSlice) {
+      const kpLines = kpSlice.split('\n');
+      const hasPipe = kpLines.some(function (l) { return l.indexOf('|') >= 0; });
+      const before = entries.length;
+      if (hasPipe) {
+        parseKpFromPipeLines(kpLines);
+      }
+      if (entries.length === before) {
+        parseKpFromPlainLines(kpLines);
       }
     }
 
@@ -555,17 +1083,27 @@
         const docPages = getDocPagesNormalized(doc);
         docPages.forEach(function (pg) {
           if (entries.length >= 10 || !pg.text) return;
-          if (isCertPageRe.test(pg.text.slice(0, 200))) return;
-          const head350 = pg.text.slice(0, 350);
-          const first8Lines = pg.text.split('\n').map(function (l) { return l.trim(); }).filter(Boolean).slice(0, 8).join('\n');
-          const hasHeading = kpDedicatedHeadingRe.test(head350) || kpDedicatedHeadingRe.test(first8Lines);
+          if (isTocPage(pg.rawText)) return;
+          if (isCertPageRe.test(pg.text.slice(0, 220))) return;
+          const head300 = pg.text.slice(0, 300);
+          const first6Lines = pg.text.split('\n').map(function (l) { return l.trim(); }).filter(Boolean).slice(0, 6).join('\n');
+          const hasHeading = kpDedicatedHeadingRe.test(head300) || kpDedicatedHeadingRe.test(first6Lines);
           if (!hasHeading) return;
-          // Exclude resume pages strictly
-          if (isResumePageRe.test(pg.text.slice(0, 250))) return;
+          // Exclude company-only recent performance pages without dedicated PM/핵심투입인력 heading
+          if (/최\s*근\s*\d+\s*개?\s*년\s*간\s*관\s*련\s*사\s*업\s*실\s*적/.test(head300) && !/핵\s*심\s*(?:투\s*입|참\s*여)?\s*인\s*력|PM\s*유\s*사\s*사\s*업/i.test(head300)) {
+            return;
+          }
+          // Exclude resume & resume continuation pages strictly
+          if (isResumePageRe.test(pg.text.slice(0, 250)) || isResumeContPageRe.test(pg.text.slice(0, 450))) return;
           if (hasResumeBioFieldsRe.test(pg.text.slice(0, 450)) && !kpDedicatedHeadingRe.test(pg.text.slice(0, 180))) return;
 
+          // Reject divider pages (간지) with no table/body text
+          const withoutHeading = pg.text.replace(kpDedicatedHeadingRe, '').replace(/\s+/g, '');
+          const hasRichPdfItems = pg.pdfItems && pg.pdfItems.length >= 15;
+          if (withoutHeading.length < 30 && !hasRichPdfItems) return;
+
           const hm = pg.text.match(kpDedicatedHeadingRe);
-          let kpSlice = pg.text.slice(hm ? hm.index : 0, (hm ? hm.index : 0) + 2500);
+          let kpSlice = pg.text.slice(hm ? hm.index : 0, (hm ? hm.index : 0) + 4000);
           const stopM = kpSlice.slice(30).match(kpSliceStopRe);
           if (stopM) kpSlice = kpSlice.slice(0, 30 + stopM.index);
 
@@ -573,23 +1111,55 @@
             seenMatchedPage.add(pg.pageNumber);
             matchedPages.push(pg.pageNumber);
           }
-          parseKpLines(kpSlice.split('\n'));
+
+          // Path A: PDF geometric X/Y table reconstruction when pdfItems are available
+          if (pg.pdfItems && pg.pdfItems.length > 0) {
+            const tbl = extractTableRowsFromPdfItems(pg.pdfItems, kpColSpecs, {
+              anchorKeys: ['name', 'category', 'period'],
+              minMatchedCols: 3,
+              startHeadingRe: kpDedicatedHeadingRe,
+              stopHeadingRe: /(?:조\s*직\s*및\s*인\s*원|1\s*[.\)]\s*제\s*안\s*업\s*체|참\s*여\s*인\s*력\s*이\s*력|자\s*기\s*평\s*가\s*서)/
+            });
+            if (tbl.matched && tbl.rows.length > 0) {
+              tbl.rows.forEach(function (row) {
+                if (entries.length >= 10) return;
+                const projTitle = cleanTableCell(row.project || '');
+                if (!projTitle || projTitle.length < 4 || /^(?:용역명|사업명|소계|합계)/.test(projTitle.replace(/\s+/g, ''))) return;
+                const pName = row.name ? resolvePersonFromText(row.name) : resolvePersonFromText(row._rawRowText || '');
+                const period = normalizeKpPeriod(row.period || '');
+                const client = cleanTableCell(row.client || '');
+                const isFinalCompleted = finalCompletedRe.test((row.note || '') + ' ' + projTitle + ' ' + (row._rawRowText || ''));
+                pushKeyProj(pName, { title: projTitle, period, client }, isFinalCompleted);
+              });
+              return;
+            }
+          }
+
+          // Path B / C: HWPX pipe table or plain/OCR text
+          parseKpSlice(kpSlice);
         });
       } else {
-        // Single-page / virtual docs (HWP or test docs): strictly slice dedicated heading outside 이력사항
+        // Single-page / virtual docs (HWP / HWPX / test docs): strictly slice dedicated heading outside 이력사항 & TOC
         const body = stripTocBlock(doc.text || '');
         const kpGlobalRe = new RegExp(kpDedicatedHeadingRe.source, 'gi');
         let kh;
         while ((kh = kpGlobalRe.exec(body)) !== null && entries.length < 10) {
-          // Skip if heading sits inside an 이력사항 block
           const prevCtx = body.slice(Math.max(0, kh.index - 220), kh.index);
           if (isResumePageRe.test(prevCtx) && !/(?:총\s*괄\s*표|참\s*여\s*인\s*력\s*현\s*황|\[\d+쪽)/.test(prevCtx.slice(-120))) {
             continue;
           }
-          let kpSlice = body.slice(kh.index, kh.index + 2500);
+          let kpSlice = body.slice(kh.index, kh.index + 4000);
           const stopM = kpSlice.slice(30).match(kpSliceStopRe);
           if (stopM) kpSlice = kpSlice.slice(0, 30 + stopM.index);
-          parseKpLines(kpSlice.split('\n'));
+          // Skip TOC-style single-line mentions with no table content
+          const afterHeading = kpSlice.slice(kh[0].length).replace(/\s+/g, '');
+          if (afterHeading.length < 30) continue;
+          const beforeCount = entries.length;
+          parseKpSlice(kpSlice);
+          if (entries.length > beforeCount && !seenMatchedPage.has(1)) {
+            seenMatchedPage.add(1);
+            matchedPages.push(1);
+          }
         }
       }
     });
@@ -598,7 +1168,8 @@
     const hasFinalCompletedFilter = entries.some(function (e) { return e.isFinalCompleted; });
 
     // Cross-check evidence attachment for required projects
-    const evMarkers = ['용역이행실적증명서', '실적증명서', '이행실적증명서', '수행실적증명서', 'SW기술자 경력확인서', '소프트웨어기술자 경력확인서', '경력확인서', '경력증명서', '참여확인서', '이행확인서', '계약서'];
+    const evMarkers = ['용역수행실적증명서', '용역이행실적증명서', '용역실적증명서', '실적증명서', '이행실적증명서', '수행실적증명서', 'SW기술자 경력확인서', '소프트웨어기술자 경력확인서', '경력확인서', '경력증명서', '참여확인서', '이행확인서', '계약서'];
+    const utilsForEv = getUtils();
     const checkedEntries = entries.map(function (entry) {
       if (hasFinalCompletedFilter && !entry.isFinalCompleted) {
         return Object.assign({}, entry, {
@@ -628,27 +1199,36 @@
         }
       }
 
-      // B. Body check around evidence certificate markers (strictly forward)
+      // B. Body check around evidence certificate markers (whitespace-tolerant, forward 800 chars, skip summary table)
       for (let i = 0; i < bodyTexts.length && !evidenceFound; i += 1) {
         const txt = bodyTexts[i].body;
         for (let emi = 0; emi < evMarkers.length && !evidenceFound; emi += 1) {
           const marker = evMarkers[emi];
-          let pos = txt.indexOf(marker);
-          while (pos >= 0 && !evidenceFound) {
-            const winStart = pos;
-            const winEnd = Math.min(txt.length, pos + 450);
-            const win = txt.slice(winStart, winEnd);
-            if (/유사사업\s*수행실적\s*(?:총괄|목록)/.test(win.slice(0, 80)) && marker === '실적증명서') {
-              pos = txt.indexOf(marker, pos + marker.length);
+          const markerRe = (utilsForEv && typeof utilsForEv.toFlexKoreanRegex === 'function')
+            ? new RegExp(utilsForEv.toFlexKoreanRegex(marker).source, 'gi')
+            : new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+          let mm;
+          while ((mm = markerRe.exec(txt)) !== null && !evidenceFound) {
+            const pos = mm.index;
+            let prevStart = Math.max(0, pos - 120);
+            const rawPrev = txt.slice(prevStart, pos);
+            const lastPgIdx = rawPrev.lastIndexOf('쪽]');
+            const prevSlice = lastPgIdx >= 0 ? rawPrev.slice(lastPgIdx + 2) : rawPrev;
+            const win = txt.slice(pos, Math.min(txt.length, pos + 800));
+            // Do not match inside the summary table itself or TOC lines on the same page
+            if (/(?:유사사업\s*수행실적\s*(?:총괄|목록)|핵심투입인력)/.test(prevSlice) && /실적증명서/.test(marker)) {
               continue;
             }
-            const matchedToks = tokens.filter(function (t) { return win.indexOf(t) >= 0; });
+            if (/유사사업\s*수행실적\s*(?:총괄|목록)/.test(win.slice(0, 80)) && marker === '실적증명서') {
+              continue;
+            }
+            const winNoSpace = win.replace(/\s+/g, '');
+            const matchedToks = tokens.filter(function (t) { return win.indexOf(t) >= 0 || winNoSpace.indexOf(t) >= 0; });
             if (tokens.length && matchedToks.length >= minNeeded) {
               evidenceFound = true;
               evidenceType = marker;
               evidenceDetail = `${bodyTexts[i].doc.fileName}: ${matchedToks.join(', ')} 확인`;
             }
-            pos = txt.indexOf(marker, pos + marker.length);
           }
         }
       }
@@ -714,7 +1294,7 @@
 
     const teamNames = [];
     const seenTeams = new Set();
-    const teamRe = /(?:^|[\s\|\[\(\,:：>→])([가-힣A-Za-z0-9\/·]{1,16}(?:본부|사업부|개발부|관리부|운영부|기획부|지원부|기술부|영업부|연구부|부문|그룹|팀|실|센터|파트|추진단|자문단|사업단|지원단|전담단|개발단|지원반|운영반|전담반|연구소|부|과)|PMO|TFT|QA\/QC|QA|QC)(?=$|[\s\|\]\),:：>→])/g;
+    const teamRe = /(?:^|[\s\|\[\(\,:：>→])([가-힣A-Za-z0-9\/·]{1,16}(?:본부|사업부|개발부|관리부|운영부|기획부|지원부|기술부|영업부|연구부|부문|그룹|팀|실|센터|파트|추진단|자문단|사업단|지원단|전담단|개발단|지원반|운영반|전담반|연구소|분과|부|과)|[가-힣A-Za-z0-9\/·]{2,16}\s+분과|PMO|TFT|QA\/QC|QA|QC)(?=$|[\s\|\]\),:：>→])/g;
     const pureSuffixRe = /^(?:본부|팀|실|센터|파트|그룹|부문|단|반)$/;
 
     matchedPages.forEach(function (pg) {
@@ -863,6 +1443,309 @@
     return { found: false, idType: '', rrnStatus: 'none', expiredDate: null, fileName: '', evidence: '' };
   }
 
+  function parseOrgPersonnelTable(docs) {
+    const startRe = /(?:1\s*[.\)]\s*)?제\s*안\s*업\s*체\s*의\s*조\s*직\s*및\s*인\s*원\s*현\s*황/;
+    const stopRe = /(?:2\s*[.\)]\s*사\s*업\s*수\s*행\s*조\s*직|참\s*여\s*인\s*력\s*이\s*력|개\s*인\s*별\s*이\s*력|이\s*력\s*사\s*항|자\s*기\s*평\s*가\s*서|핵\s*심\s*투\s*입\s*인\s*력)/;
+    const colSpecs = [
+      { key: 'division', headerRe: /분야/ },
+      { key: 'name', headerRe: /^(?:성명|이름)$/ },
+      { key: 'position', headerRe: /(?:직위|직책)/ },
+      { key: 'duty', headerRe: /(?:담당업무|업무분야|업무)/ },
+      { key: 'license', headerRe: /자격증/ },
+      { key: 'education', headerRe: /(?:최종학력|학력)/ },
+      { key: 'grade', headerRe: /등급/ },
+      { key: 'rate', headerRe: /(?:참여율|투입률)/ }
+    ];
+
+    const out = [];
+    const seen = new Set();
+
+    function pushOrgPerson(rec) {
+      const bareName = collapseKoreanSpaces(cleanTableCell(rec.name || '')).replace(/\([가나다라]\)$/, '').replace(/\s+/g, '');
+      if (!isLikelyKoreanName(bareName, { fromLabel: true })) return;
+      if (seen.has(bareName)) return;
+      seen.add(bareName);
+      const pos = collapseKoreanSpaces(cleanTableCell(rec.position || '')).replace(/\s+/g, '');
+      const duty = cleanTableCell(rec.duty || '');
+      const gradeRaw = cleanTableCell(rec.grade || '').replace(/\s+/g, '');
+      const gradeM = gradeRaw.match(/(가|나|다|라|특급|고급|중급|초급)/);
+      const rateRaw = cleanTableCell(rec.rate || '');
+      const rateM = rateRaw.match(/(\d{1,3})/);
+      const rateNum = rateM ? parseInt(rateM[1], 10) : null;
+      const roleHint = (/(?:총괄|PM|사업책임)/i.test(rec.division || '') || /사업\s*총괄|과업\s*총괄|PM/i.test(duty)) ? 'PM' : (pos || '');
+      out.push({
+        name: bareName,
+        roleHint,
+        division: cleanTableCell(rec.division || ''),
+        position: pos,
+        duty,
+        license: cleanTableCell(rec.license || ''),
+        education: cleanTableCell(rec.education || ''),
+        grade: gradeM ? gradeM[1] : '',
+        participationRate: (rateNum != null && rateNum >= 1 && rateNum <= 100) ? rateNum : null,
+        selfEvalCareerMonths: null,
+        selfEvalCareerText: ''
+      });
+    }
+
+    (docs || []).forEach(function (doc) {
+      const pages = getDocPagesNormalized(doc);
+      const isMultiPage = pages.length > 1;
+      pages.forEach(function (pg) {
+        if ((isMultiPage && isTocPage(pg.rawText)) || !pg.text) return;
+        const sm = pg.text.match(startRe);
+        if (!sm) return;
+
+        // Path A: PDF geometric table reconstruction
+        if (pg.pdfItems && pg.pdfItems.length > 0) {
+          const tbl = extractTableRowsFromPdfItems(pg.pdfItems, colSpecs, {
+            anchorKeys: ['name', 'rate', 'grade'],
+            minMatchedCols: 3,
+            startHeadingRe: startRe,
+            stopHeadingRe: stopRe
+          });
+          if (tbl.matched && tbl.rows.length > 0) {
+            tbl.rows.forEach(function (r) { pushOrgPerson(r); });
+            if (out.length > 0) return;
+          }
+        }
+
+        // Path B: Text / HWPX pipe or whitespace table (handles rowSpan shift on 분야!)
+        let slice = pg.text.slice(sm.index + sm[0].length);
+        const stopM = slice.match(stopRe);
+        if (stopM) slice = slice.slice(0, stopM.index);
+        slice = normalizeSpacedNamesInText(slice);
+
+        const lines = slice.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+        let headerIdx = -1;
+        let headers = [];
+        let sepRe = /\s*\|\s*/;
+        for (let i = 0; i < lines.length; i += 1) {
+          const ln = lines[i];
+          const testSep = ln.indexOf('|') >= 0 ? /\s*\|\s*/ : (ln.indexOf('\t') >= 0 ? /\t+/ : /[ ]{2,}/);
+          const cols = ln.split(testSep).map(function (c) { return c.replace(/\s+/g, '').trim(); });
+          if (cols.length >= 3 && cols.some(function (c) { return /^(?:성명|이름)$/.test(c); })) {
+            headerIdx = i;
+            headers = cols;
+            sepRe = testSep;
+            break;
+          }
+        }
+
+        if (headerIdx >= 0) {
+          const divIdx = headers.findIndex(function (h) { return /분야/.test(h); });
+          const nameIdx = headers.findIndex(function (h) { return /^(?:성명|이름)$/.test(h); });
+          const posIdx = headers.findIndex(function (h) { return /(?:직위|직책)/.test(h); });
+          const dutyIdx = headers.findIndex(function (h) { return /(?:담당업무|업무분야|업무)/.test(h); });
+          const licIdx = headers.findIndex(function (h) { return /자격증/.test(h); });
+          const eduIdx = headers.findIndex(function (h) { return /(?:최종학력|학력)/.test(h); });
+          const gradeIdx = headers.findIndex(function (h) { return /등급/.test(h); });
+          const rateIdx = headers.findIndex(function (h) { return /(?:참여율|투입률)/.test(h); });
+          let lastDivision = '';
+
+          for (let i = headerIdx + 1; i < lines.length; i += 1) {
+            const rowLn = lines[i];
+            if (stopRe.test(rowLn) || /^(?:계|합\s*계|소\s*계)(?:\s|$|\|)/.test(rowLn)) break;
+            const cols = rowLn.split(sepRe).map(function (c) { return c.trim(); });
+            if (cols.length < 2) continue;
+
+            // Handle vertical rowSpan omission (e.g. 분야 omitted on continuation rows -> shift columns left)
+            let shift = 0;
+            if (cols.length < headers.length) {
+              const candShift = headers.length - cols.length;
+              const shiftedIdx = nameIdx - candShift;
+              if (shiftedIdx >= 0 && shiftedIdx < cols.length) {
+                const cand = collapseKoreanSpaces(cols[shiftedIdx]).replace(/\([가나다라]\)$/, '').replace(/\s+/g, '');
+                if (isLikelyKoreanName(cand, { fromLabel: true })) {
+                  shift = candShift;
+                }
+              }
+            }
+            const getCol = function (idx) {
+              const adj = idx - shift;
+              return (idx >= 0 && adj >= 0 && adj < cols.length) ? cols[adj] : '';
+            };
+            const curDiv = shift === 0 ? cleanTableCell(getCol(divIdx)) : lastDivision;
+            if (shift === 0 && curDiv) lastDivision = curDiv;
+
+            pushOrgPerson({
+              division: curDiv,
+              name: getCol(nameIdx),
+              position: getCol(posIdx),
+              duty: getCol(dutyIdx),
+              license: getCol(licIdx),
+              education: getCol(eduIdx),
+              grade: getCol(gradeIdx),
+              rate: getCol(rateIdx)
+            });
+          }
+        }
+
+        // Fallback plain-text scan inside the section if table header wasn't pipe-delimited
+        if (out.length === 0) {
+          const plainRe = /(?:^|[\s\|])([가-힣]{2,4})\s+(이\s*사|실\s*장|팀\s*장|대\s*표|대\s*리|부\s*장|차\s*장|과\s*장|사\s*원|주\s*임|수\s*석|책\s*임|선\s*임|연\s*구\s*원)(?=\s|$|\|)/g;
+          let pm;
+          while ((pm = plainRe.exec(slice)) !== null) {
+            const lnStart = slice.lastIndexOf('\n', pm.index) + 1;
+            const lnEnd = slice.indexOf('\n', pm.index);
+            const rowLn = slice.slice(lnStart, lnEnd >= 0 ? lnEnd : slice.length);
+            const gm = rowLn.match(/\s(가|나|다|라|특급|고급|중급|초급)\s+(\d{1,3})\s*%?\s*$/);
+            pushOrgPerson({
+              division: '',
+              name: pm[1],
+              position: pm[2],
+              duty: rowLn,
+              grade: gm ? gm[1] : '',
+              rate: gm ? gm[2] : ''
+            });
+          }
+        }
+      });
+    });
+
+    return out;
+  }
+
+  function parseSelfEvalPersonnelTable(docs) {
+    const startRe = /자\s*기\s*평\s*가\s*서\s*(?:\(\s*(?:②|2)?\s*수\s*행\s*조\s*직|[^\n]{0,20}수\s*행\s*조\s*직)/;
+    const stopRe = /(?:평\s*가\s*결\s*과|사\s*업\s*책\s*임\s*자\s*\(\s*PM\s*\)\s*수\s*행\s*사\s*업|확\s*인\s*[·‧ㆍ]?\s*서\s*약|계\s*\|?\s*\d+\s*명)/;
+    const colSpecs = [
+      { key: 'name', headerRe: /^(?:성명|이름)$/ },
+      { key: 'duty', headerRe: /(?:업무분야|업무)/ },
+      { key: 'eduBase', headerRe: /학력기준/ },
+      { key: 'career', headerRe: /(?:종사기간|경력)/ },
+      { key: 'grade', headerRe: /등급/ },
+      { key: 'score', headerRe: /(?:적용|계수)/ },
+      { key: 'note', headerRe: /비고/ }
+    ];
+
+    const out = [];
+    const seen = new Set();
+
+    function pushSelfEvalPerson(rec) {
+      const bareName = collapseKoreanSpaces(cleanTableCell(rec.name || '')).replace(/\([가나다라]\)$/, '').replace(/\s+/g, '');
+      if (!isLikelyKoreanName(bareName, { fromLabel: true })) return;
+      if (seen.has(bareName)) return;
+      seen.add(bareName);
+      const careerTxt = cleanTableCell(rec.career || '');
+      let careerMonths = null;
+      const cm = careerTxt.match(/(\d{1,2})\s*년(?:\s*(\d{1,2})\s*개월)?/);
+      if (cm) careerMonths = parseInt(cm[1], 10) * 12 + (cm[2] ? parseInt(cm[2], 10) : 0);
+      const gradeRaw = cleanTableCell(rec.grade || '').replace(/\s+/g, '');
+      const gradeM = gradeRaw.match(/(가|나|다|라|특급|고급|중급|초급)/);
+      const note = cleanTableCell(rec.note || '');
+      const roleHint = /사업\s*책임/.test(note) ? 'PM' : (/분야별\s*책임/.test(note) ? '분야별책임' : '');
+      out.push({
+        name: bareName,
+        roleHint,
+        division: '',
+        position: '',
+        duty: cleanTableCell(rec.duty || ''),
+        license: '',
+        education: '',
+        grade: gradeM ? gradeM[1] : '',
+        participationRate: null,
+        selfEvalCareerMonths: careerMonths,
+        selfEvalCareerText: careerTxt
+      });
+    }
+
+    (docs || []).forEach(function (doc) {
+      const pages = getDocPagesNormalized(doc);
+      const isMultiPage = pages.length > 1;
+      pages.forEach(function (pg) {
+        if ((isMultiPage && isTocPage(pg.rawText)) || !pg.text) return;
+        const sm = pg.text.match(startRe);
+        if (!sm) return;
+
+        // Path A: PDF geometric table reconstruction
+        if (pg.pdfItems && pg.pdfItems.length > 0) {
+          const tbl = extractTableRowsFromPdfItems(pg.pdfItems, colSpecs, {
+            anchorKeys: ['name', 'grade', 'score'],
+            minMatchedCols: 3,
+            startHeadingRe: startRe,
+            stopHeadingRe: stopRe
+          });
+          if (tbl.matched && tbl.rows.length > 0) {
+            tbl.rows.forEach(function (r) { pushSelfEvalPerson(r); });
+            if (out.length > 0) return;
+          }
+        }
+
+        // Path B: Text / HWPX rows (collapse spaced names like "김 영 상" -> "김영상"!)
+        let slice = pg.text.slice(sm.index + sm[0].length);
+        const stopM = slice.match(stopRe);
+        if (stopM) slice = slice.slice(0, stopM.index);
+        slice = normalizeSpacedNamesInText(slice);
+
+        const lines = slice.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+        for (let i = 0; i < lines.length; i += 1) {
+          const ln = lines[i];
+          if (/(?:성\s*명|해\s*당\s*자\s*격|학\s*력\s*기\s*준|입\s*찰\s*사\s*명)/.test(ln)) continue;
+          if (/^(?:계|합\s*계)\s*(?:\||$|\d+\s*명)/.test(ln)) break;
+          const sepRe = ln.indexOf('|') >= 0 ? /\s*\|\s*/ : (ln.indexOf('\t') >= 0 ? /\t+/ : /[ ]{2,}/);
+          const cols = ln.split(sepRe).map(function (c) { return c.trim(); });
+          if (cols.length < 3) continue;
+          const nameCand = collapseKoreanSpaces(cols[0]).replace(/\s+/g, '');
+          if (!isLikelyKoreanName(nameCand, { fromLabel: true })) continue;
+          const careerCell = cols.find(function (c, ci) { return ci >= 2 && /\d{1,2}\s*년\s*\d{1,2}\s*개월/.test(c); }) || '';
+          const gradeCell = cols.find(function (c, ci) { return ci >= 2 && /^(?:가|나|다|라|특급|고급|중급|초급)$/.test(c.replace(/\s+/g, '')); }) || '';
+          const noteCell = cols[cols.length - 1] || '';
+          pushSelfEvalPerson({
+            name: nameCand,
+            duty: cols[1] || '',
+            career: careerCell,
+            grade: gradeCell,
+            note: noteCell
+          });
+        }
+      });
+    });
+
+    return out;
+  }
+
+  function extractAuthoritativePersonnelRoster(docs) {
+    const orgPeople = parseOrgPersonnelTable(docs);
+    const selfEvalPeople = parseSelfEvalPersonnelTable(docs);
+    const selfEvalMap = {};
+    selfEvalPeople.forEach(function (sp) { selfEvalMap[sp.name] = sp; });
+
+    if (orgPeople.length > 0) {
+      const merged = orgPeople.map(function (op) {
+        const sp = selfEvalMap[op.name];
+        if (!sp) return op;
+        return Object.assign({}, op, {
+          roleHint: op.roleHint || sp.roleHint || '',
+          selfEvalCareerMonths: sp.selfEvalCareerMonths,
+          selfEvalCareerText: sp.selfEvalCareerText
+        });
+      });
+      return {
+        source: '1. 제안업체의 조직 및 인원 현황',
+        sourceKey: 'org_table',
+        people: merged,
+        selfEvalMap
+      };
+    }
+
+    if (selfEvalPeople.length > 0) {
+      return {
+        source: '자기평가서(②수행조직 및 수행인력)',
+        sourceKey: 'self_eval',
+        people: selfEvalPeople,
+        selfEvalMap
+      };
+    }
+
+    return {
+      source: '참여인력 총괄표/이력사항',
+      sourceKey: 'legacy',
+      people: [],
+      selfEvalMap
+    };
+  }
+
   function analyzePersonnelSection(docs, requiredEvidenceTypes) {
     const bodyTexts = (docs || []).map(function (d) {
       return { doc: d, body: stripTocBlock(d.text || '') };
@@ -870,125 +1753,125 @@
     const combinedBody = bodyTexts.map(function (x) { return x.body; }).join('\n\n');
 
     // Focus area for participant table / resumes (whitespace-tolerant, trimmed before evidence pages!)
-    const pIdx = combinedBody.search(/(?:참\s*여\s*인\s*력\s*(?:총\s*괄|현\s*황|편\s*성|구\s*성)|투\s*입\s*인\s*력\s*(?:총\s*괄|현\s*황)|인\s*력\s*총\s*괄|조\s*직\s*도|투\s*입\s*계\s*획|참\s*여\s*인\s*력|이\s*력\s*사\s*항)/);
+    const pIdx = combinedBody.search(/(?:참\s*여\s*인\s*력\s*(?:총\s*괄|현\s*황|편\s*성|구\s*성)|투\s*입\s*인\s*력\s*(?:총\s*괄|현\s*황)|인\s*력\s*총\s*괄|조\s*직\s*도|조\s*직\s*및\s*인\s*원|투\s*입\s*계\s*획|참\s*여\s*인\s*력|이\s*력\s*사\s*항)/);
     let pSlice = pIdx >= 0 ? combinedBody.slice(pIdx, pIdx + 8500) : combinedBody;
     const evCutMatch = pSlice.slice(120).match(/\n\s*(?:재\s*직\s*증\s*명\s*서|4\s*대\s*(?:사회\s*)?보험|사\s*업\s*장\s*가\s*입\s*자\s*명\s*부|경\s*력\s*증\s*명\s*서|자\s*격\s*증\s*사\s*본|졸\s*업\s*증\s*명\s*서|학\s*력\s*증\s*명\s*서|학\s*위\s*수\s*여\s*증\s*명\s*서|신용평가등급확인서|용역이행실적증명서|실적증명서)/);
     if (evCutMatch) pSlice = pSlice.slice(0, 120 + evCutMatch.index);
 
-    // 1. Extract participant names across ALL normalized pages (not limited to first 8,500 chars)
-    const peopleMap = new Map();
-    function addPerson(name, roleHint, opts) {
-      if (!isLikelyKoreanName(name, opts)) return;
-      if (!peopleMap.has(name)) {
-        peopleMap.set(name, { name, roleHint: roleHint || '' });
-      } else if (roleHint && !peopleMap.get(name).roleHint) {
-        peopleMap.get(name).roleHint = roleHint;
-      }
-    }
-
     // Collapse spaced 3-char Korean names ("홍 길 동" -> "홍길동") for table parsing
-    const pSliceNorm = pSlice.replace(/([가-힣])[ \t]([가-힣])[ \t]([가-힣])(?=[ \t\|\n]|$)/g, '$1$2$3');
+    const pSliceNorm = normalizeSpacedNamesInText(pSlice);
 
-    // Track per-person career stated in summary table ("총괄표 기재 경력")
+    // 1. Authoritative personnel roster: Priority 1 (1. 제안업체의 조직 및 인원 현황) -> Priority 2 (자기평가서 ②수행조직 및 수행인력) -> Priority 3 (legacy fallback)
+    const roster = extractAuthoritativePersonnelRoster(docs);
     const summaryCareerMap = {};
-    function recordSummaryCareer(name, line) {
-      if (!name || !line) return;
-      const cm = line.match(/(\d{1,2})\s*년(?:\s*(\d{1,2})\s*개월)?/);
-      if (cm) {
-        const y = parseInt(cm[1], 10);
-        const mo = cm[2] ? parseInt(cm[2], 10) : 0;
-        if (y >= 1 && y <= 45) {
-          summaryCareerMap[name] = {
-            months: y * 12 + mo,
-            text: mo > 0 ? `${y}년 ${mo}개월` : `${y}년`
-          };
+    let people = roster.people.slice(0, 25);
+
+    if (roster.sourceKey === 'legacy') {
+      const peopleMap = new Map();
+      function addPerson(name, roleHint, opts) {
+        if (!isLikelyKoreanName(name, opts)) return;
+        if (!peopleMap.has(name)) {
+          peopleMap.set(name, { name, roleHint: roleHint || '' });
+        } else if (roleHint && !peopleMap.get(name).roleHint) {
+          peopleMap.get(name).roleHint = roleHint;
         }
       }
-    }
 
-    const skipNameCertPageRe = /^\s*(?:\[?\s*별지[^\n]*\n)?[^\n]{0,40}(?:신용평가등급확인서|용역이행실적증명서|실적증명서|행정처분확인서)/;
-    const allPagesForNames = [];
-    (docs || []).forEach(function (d) {
-      getDocPagesNormalized(d).forEach(function (pg) { allPagesForNames.push(pg); });
-    });
-
-    // Priority 1 (Authoritative): explicit 성명/이름 labels, wrapped cells, & table column mapping
-    const nameInlineLabelRe = /(?:성\s*명|이\s*름)\s*[:：\|\t]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|팀장|수석|책임|선임|주임)/g;
-    const nameOnlyHeaderRe = /^\s*(?:성\s*명|이\s*름)\s*[:：\|]?\s*$/;
-    let m;
-
-    allPagesForNames.forEach(function (pg) {
-      if (!pg.text || skipNameCertPageRe.test(pg.text.slice(0, 200))) return;
-      const pageNorm = pg.text.replace(/([가-힣])[ \t]([가-힣])[ \t]([가-힣])(?=[ \t\|\n]|$)/g, '$1$2$3');
-
-      // 1A. Inline "성명: 홍길동"
-      nameInlineLabelRe.lastIndex = 0;
-      while ((m = nameInlineLabelRe.exec(pageNorm)) !== null) {
-        addPerson(m[1], '', { fromLabel: true });
-      }
-
-      // 1B. Wrapped next-line "성명\n박민수"
-      const pgLines = pageNorm.split('\n');
-      for (let li = 0; li < pgLines.length - 1; li += 1) {
-        if (nameOnlyHeaderRe.test(pgLines[li])) {
-          for (let k = li + 1; k <= Math.min(li + 2, pgLines.length - 1); k += 1) {
-            const nxt = pgLines[k].trim();
-            if (!nxt) continue;
-            const tokM = nxt.match(/^([가-힣]{2,4})(?:\s|$)/);
-            if (tokM) addPerson(tokM[1], '', { fromLabel: true });
-            break;
+      function recordSummaryCareer(name, line) {
+        if (!name || !line) return;
+        const cm = line.match(/(\d{1,2})\s*년(?:\s*(\d{1,2})\s*개월)?/);
+        if (cm) {
+          const y = parseInt(cm[1], 10);
+          const mo = cm[2] ? parseInt(cm[2], 10) : 0;
+          if (y >= 1 && y <= 45) {
+            summaryCareerMap[name] = {
+              months: y * 12 + mo,
+              text: mo > 0 ? `${y}년 ${mo}개월` : `${y}년`
+            };
           }
         }
       }
 
-      // 1C. Table header column mapping (line has column "성명" or "이름")
-      for (let li = 0; li < pgLines.length - 1; li += 1) {
-        const line = pgLines[li].trim();
-        if (!line) continue;
-        const sepRe = line.indexOf('|') >= 0 ? /\s*\|\s*/ : (line.indexOf('\t') >= 0 ? /\t+/ : /[ ]{2,}/);
-        const headers = line.split(sepRe).map(function (c) { return c.trim(); });
-        if (headers.length < 2) continue;
-        const nameColIdx = headers.findIndex(function (h) { return /^(?:성\s*명|이\s*름)$/.test(h); });
-        if (nameColIdx < 0) continue;
-        for (let r = li + 1; r < pgLines.length; r += 1) {
-          const rowLine = pgLines[r].trim();
-          if (!rowLine) break;
-          if (/^(?:\[?\s*별지|※|참여인력\s*이력|핵심투입인력|신용평가|실적증명서|경영상태)/.test(rowLine)) break;
-          const cols = rowLine.split(sepRe).map(function (c) { return c.trim(); });
-          if (cols.length <= nameColIdx) continue;
-          const rawCell = cols[nameColIdx].replace(/\s+(?:부장|차장|과장|대리|사원|주임|이사|상무|전무|대표이사|수석|책임|선임|연구원|특급|고급|중급|초급).*$/, '').trim();
-          const roleHint = (cols.find(function (c) { return /^(?:PM|사업책임자|PL|개발팀장|분석팀장|설계팀장|팀장)$/i.test(c); }) || '');
-          if (/^[가-힣]{2,4}$/.test(rawCell)) {
-            addPerson(rawCell, roleHint, { fromLabel: true });
-            if (/(?:특급|고급|중급|초급|\d{1,3}\s*%)/.test(rowLine)) recordSummaryCareer(rawCell, rowLine);
+      const skipNameCertPageRe = /^\s*(?:\[?\s*별지[^\n]*\n)?[^\n]{0,60}(?:신용평가등급확인서|용역이행실적증명서|용역수행실적증명서|실적증명서|행정처분확인서|유사\s*사업\s*수행\s*실적|핵심\s*투입\s*인력|최근\s*\d+\s*개?\s*년\s*간\s*관련\s*사업\s*실적|재\s*직\s*증\s*명\s*서|4\s*대\s*(?:사회\s*)?보험|사\s*업\s*장\s*가\s*입\s*자\s*명\s*부|사\s*업\s*책\s*임\s*자\s*\(\s*PM\s*\)\s*수\s*행\s*사\s*업)/;
+      const allPagesForNames = [];
+      (docs || []).forEach(function (d) {
+        const pgs = getDocPagesNormalized(d);
+        pgs.forEach(function (pg) { pg._isMultiPage = pgs.length > 1; allPagesForNames.push(pg); });
+      });
+
+      const nameInlineLabelRe = /(?:성\s*명|이\s*름)\s*[:：\|\t]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|팀장|수석|책임|선임|주임)/g;
+      const nameOnlyHeaderRe = /^\s*(?:성\s*명|이\s*름)\s*[:：\|]?\s*$/;
+      let m;
+
+      allPagesForNames.forEach(function (pg) {
+        if (!pg.text || (pg._isMultiPage && isTocPage(pg.rawText)) || skipNameCertPageRe.test(pg.text.slice(0, 240))) return;
+        const pageNorm = normalizeSpacedNamesInText(pg.text);
+
+        nameInlineLabelRe.lastIndex = 0;
+        while ((m = nameInlineLabelRe.exec(pageNorm)) !== null) {
+          addPerson(m[1], '', { fromLabel: true });
+        }
+
+        const pgLines = pageNorm.split('\n');
+        for (let li = 0; li < pgLines.length - 1; li += 1) {
+          if (nameOnlyHeaderRe.test(pgLines[li])) {
+            for (let k = li + 1; k <= Math.min(li + 2, pgLines.length - 1); k += 1) {
+              const nxt = pgLines[k].trim();
+              if (!nxt) continue;
+              const tokM = nxt.match(/^([가-힣]{2,4})(?:\s|$)/);
+              if (tokM) addPerson(tokM[1], '', { fromLabel: true });
+              break;
+            }
           }
         }
+
+        for (let li = 0; li < pgLines.length - 1; li += 1) {
+          const line = pgLines[li].trim();
+          if (!line) continue;
+          const sepRe = line.indexOf('|') >= 0 ? /\s*\|\s*/ : (line.indexOf('\t') >= 0 ? /\t+/ : /[ ]{2,}/);
+          const headers = line.split(sepRe).map(function (c) { return c.trim(); });
+          if (headers.length < 2) continue;
+          const nameColIdx = headers.findIndex(function (h) { return /^(?:성\s*명|이\s*름)$/.test(h); });
+          if (nameColIdx < 0) continue;
+          for (let r = li + 1; r < pgLines.length; r += 1) {
+            const rowLine = pgLines[r].trim();
+            if (!rowLine) break;
+            if (/^(?:\[?\s*별지|※|참여인력\s*이력|핵심투입인력|신용평가|실적증명서|경영상태)/.test(rowLine)) break;
+            const cols = rowLine.split(sepRe).map(function (c) { return c.trim(); });
+            if (cols.length <= nameColIdx) continue;
+            const rawCell = cols[nameColIdx].replace(/\s+(?:부장|차장|과장|대리|사원|주임|이사|상무|전무|대표이사|수석|책임|선임|연구원|특급|고급|중급|초급).*$/, '').trim();
+            const roleHint = (cols.find(function (c) { return /^(?:PM|사업책임자|PL|개발팀장|분석팀장|설계팀장|팀장)$/i.test(c); }) || '');
+            if (/^[가-힣]{2,4}$/.test(rawCell)) {
+              addPerson(rawCell, roleHint, { fromLabel: true });
+              if (/(?:특급|고급|중급|초급|\d{1,3}\s*%)/.test(rowLine)) recordSummaryCareer(rawCell, rowLine);
+            }
+          }
+        }
+      });
+
+      const roleNameRe = /(?:PM|사업책임자|PL|개발팀장|분석팀장|설계팀장|팀장)\s*(?:\([^)]{0,10}\))?\s*[:：\|]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|특급|고급|중급|초급|\d{2,4}[.\-])/g;
+      while ((m = roleNameRe.exec(pSliceNorm)) !== null) {
+        const prefix = m[0].split(/[:：\|\s]/)[0];
+        addPerson(m[1], prefix);
+        const lnStart = pSliceNorm.lastIndexOf('\n', m.index) + 1;
+        const lnEnd = pSliceNorm.indexOf('\n', m.index);
+        const rowLn = pSliceNorm.slice(lnStart, lnEnd >= 0 ? lnEnd : pSliceNorm.length);
+        if (/(?:특급|고급|중급|초급|\d{1,3}\s*%)/.test(rowLn)) recordSummaryCareer(m[1], rowLn);
       }
-    });
 
-    // Priority 2 (Safe 총괄표 / role extraction — NEVER grab column 1 randomly)
-    const roleNameRe = /(?:PM|사업책임자|PL|개발팀장|분석팀장|설계팀장|팀장)\s*(?:\([^)]{0,10}\))?\s*[:：\|]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|특급|고급|중급|초급|\d{2,4}[.\-])/g;
-    while ((m = roleNameRe.exec(pSliceNorm)) !== null) {
-      const prefix = m[0].split(/[:：\|\s]/)[0];
-      addPerson(m[1], prefix);
-      const lnStart = pSliceNorm.lastIndexOf('\n', m.index) + 1;
-      const lnEnd = pSliceNorm.indexOf('\n', m.index);
-      const rowLn = pSliceNorm.slice(lnStart, lnEnd >= 0 ? lnEnd : pSliceNorm.length);
-      if (/(?:특급|고급|중급|초급|\d{1,3}\s*%)/.test(rowLn)) recordSummaryCareer(m[1], rowLn);
+      const nameBeforeRankRe = /(?:^|[\s\|])([가-힣]{3,4})\s+(?:부장|차장|과장|대리|사원|주임|이사|상무|전무|대표이사|수석|책임|선임|연구원|특급기술자|고급기술자|중급기술자|초급기술자)(?=\s|$|[,/\|(])/g;
+      while ((m = nameBeforeRankRe.exec(pSliceNorm)) !== null) {
+        addPerson(m[1], '');
+        const lnStart = pSliceNorm.lastIndexOf('\n', m.index) + 1;
+        const lnEnd = pSliceNorm.indexOf('\n', m.index);
+        const rowLn = pSliceNorm.slice(lnStart, lnEnd >= 0 ? lnEnd : pSliceNorm.length);
+        if (/(?:특급|고급|중급|초급|\d{1,3}\s*%)/.test(rowLn)) recordSummaryCareer(m[1], rowLn);
+      }
+      people = Array.from(peopleMap.values()).slice(0, 25);
     }
-
-    // Name-immediately-before-rank/grade matcher (e.g. "| 사업관리 | 홍길동 부장 | 특급기술자 |")
-    const nameBeforeRankRe = /(?:^|[\s\|])([가-힣]{3,4})\s+(?:부장|차장|과장|대리|사원|주임|이사|상무|전무|대표이사|수석|책임|선임|연구원|특급기술자|고급기술자|중급기술자|초급기술자)(?=\s|$|[,/\|(])/g;
-    while ((m = nameBeforeRankRe.exec(pSliceNorm)) !== null) {
-      addPerson(m[1], '');
-      const lnStart = pSliceNorm.lastIndexOf('\n', m.index) + 1;
-      const lnEnd = pSliceNorm.indexOf('\n', m.index);
-      const rowLn = pSliceNorm.slice(lnStart, lnEnd >= 0 ? lnEnd : pSliceNorm.length);
-      if (/(?:특급|고급|중급|초급|\d{1,3}\s*%)/.test(rowLn)) recordSummaryCareer(m[1], rowLn);
-    }
-    const people = Array.from(peopleMap.values()).slice(0, 25);
 
     // 2. Content completeness checks (whitespace-tolerant!)
+    let m;
     const placeholderMatches = [];
     const phRe = /(작성\s*요망|기재\s*요망|미\s*정|TBD|OOO|○○○|00년|공\s*란|\(기재\)|\(입력\))/gi;
     while ((m = phRe.exec(pSliceNorm)) !== null) {
@@ -997,10 +1880,10 @@
     }
 
     const contentChecks = [
-      { key: 'summaryTable', label: '총괄표', ok: /(?:참\s*여\s*인\s*력\s*총\s*괄|투\s*입\s*인\s*력\s*총\s*괄|참\s*여\s*기\s*술\s*자\s*총\s*괄|인\s*력\s*총\s*괄\s*표|투\s*입\s*인\s*력\s*현\s*황|참\s*여\s*인\s*력\s*현\s*황|인\s*력\s*투\s*입\s*계\s*획|사\s*업\s*수\s*행\s*조\s*직|조\s*직\s*도|투\s*입\s*계\s*획|총\s*괄\s*표)/.test(combinedBody) },
+      { key: 'summaryTable', label: '총괄표', ok: /(?:참\s*여\s*인\s*력\s*총\s*괄|투\s*입\s*인\s*력\s*총\s*괄|참\s*여\s*기\s*술\s*자\s*총\s*괄|인\s*력\s*총\s*괄\s*표|투\s*입\s*인\s*력\s*현\s*황|참\s*여\s*인\s*력\s*현\s*황|조\s*직\s*및\s*인\s*원|제\s*안\s*업\s*체\s*의\s*조\s*직|인\s*력\s*투\s*입\s*계\s*획|사\s*업\s*수\s*행\s*조\s*직|조\s*직\s*도|투\s*입\s*계\s*획|총\s*괄\s*표)/.test(combinedBody) },
       { key: 'resume', label: '이력사항', ok: /(?:이\s*력\s*사\s*항|개\s*인\s*별\s*이\s*력|참\s*여\s*인\s*력\s*이\s*력|경\s*력\s*사\s*항|기\s*술\s*자\s*이\s*력)/.test(combinedBody) },
-      { key: 'pmRole', label: 'PM/담당역할', ok: /(?:PM|사\s*업\s*책\s*임\s*자|프로젝트\s*매니저|담\s*당\s*업\s*무|수\s*행\s*역\s*할|투\s*입\s*분\s*야)/.test(pSliceNorm) },
-      { key: 'gradeExp', label: '기술등급/경력', ok: /(?:특\s*급|고\s*급|중\s*급|초\s*급)/.test(pSliceNorm) || /경\s*력\s*[:：]?\s*\d{1,2}\s*년/.test(pSliceNorm) },
+      { key: 'pmRole', label: 'PM/담당역할', ok: /(?:PM|사\s*업\s*책\s*임\s*자|프로젝트\s*매니저|담\s*당\s*업\s*무|수\s*행\s*역\s*할|투\s*입\s*분\s*야|과\s*업\s*총\s*괄|사\s*업\s*총\s*괄|총\s*괄\s*책\s*임\s*자)/.test(pSliceNorm) },
+      { key: 'gradeExp', label: '기술등급/경력', ok: /(?:특\s*급|고\s*급|중\s*급|초\s*급|\([가나다라]\)|등급\s*[:：\|]?\s*[가나다라])/.test(pSliceNorm) || /(?:근\s*무\s*)?경\s*력\s*[:：\|]?\s*\d{1,2}\s*년/.test(pSliceNorm) },
       { key: 'allocation', label: '참여율/투입기간', ok: /(?:참\s*여\s*율|투\s*입\s*률|\d{1,3}\s*%|투\s*입\s*기\s*간|\d{1,2}\s*개월|\d+(?:\.\d+)?\s*M\/?M)/i.test(pSliceNorm) }
     ];
 
@@ -1162,30 +2045,61 @@
       });
 
       const pBlock = resumeBlocks[person.name] || '';
-      const careerCheck = validatePersonCareerPeriods(pBlock);
-      const projInfo = extractPersonProjectsAndDuplicates(pBlock);
+      const hasResume = !!(pBlock && pBlock.length >= 25);
+      const careerCheck = hasResume
+        ? validatePersonCareerPeriods(pBlock)
+        : { status: 'warn', summary: '이력사항 미확인', rangeCount: 0, rawSumMonths: 0, rawSumText: '', mergedMonths: 0, mergedYearsText: '', topStatedMonths: null, statedYears: '', issues: ['이력사항 누락(미기재)'] };
+      const projInfo = hasResume ? extractPersonProjectsAndDuplicates(pBlock) : { projects: [], duplicates: [] };
+
+      // Cross-check resume fields against authoritative roster (1. 제안업체의 조직 및 인원 현황 / 자기평가서 ②수행조직 및 수행인력)
+      const rosterMismatches = [];
+      if (!hasResume) {
+        if (roster.sourceKey !== 'legacy') {
+          rosterMismatches.push('이력사항 누락(미기재)');
+        }
+      } else if (roster.sourceKey !== 'legacy') {
+        const resHeader = pBlock.slice(0, 550);
+        const resGradeMatch = resHeader.match(new RegExp(person.name + '\\s*\\(\\s*([가나다라]|특급|고급|중급|초급)\\s*\\)'))
+          || resHeader.match(/등\s*급\s*[:：\|]?\s*([가나다라]|특급|고급|중급|초급)/);
+        const resGrade = resGradeMatch ? resGradeMatch[1] : '';
+        if (person.grade && resGrade && person.grade !== resGrade) {
+          rosterMismatches.push(`등급 상이(기준 ${person.grade} ≠ 이력사항 ${resGrade})`);
+        }
+        const resRateMatch = resHeader.match(/참\s*여\s*율\s*[:：\|]?\s*(\d{1,3})\s*%?/);
+        const resRate = resRateMatch ? parseInt(resRateMatch[1], 10) : null;
+        if (person.participationRate != null && resRate != null && person.participationRate !== resRate) {
+          rosterMismatches.push(`참여율 상이(기준 ${person.participationRate}% ≠ 이력사항 ${resRate}%)`);
+        }
+        const resPosMatch = resHeader.match(/직\s*(?:위|책)\s*[:：\|]?\s*([가-힣][가-힣 \t]{0,5}?)(?=\s*(?:[\|\n]|연\s*령|소\s*속|학\s*력|자\s*격|참\s*여|$))/);
+        const resPos = resPosMatch ? resPosMatch[1].replace(/\s+/g, '') : '';
+        if (person.position && resPos && person.position.replace(/\s+/g, '') !== resPos) {
+          rosterMismatches.push(`직위 상이(기준 ${person.position} ≠ 이력사항 ${resPos})`);
+        }
+      }
 
       // Cross-section career consistency check: 총괄표 기재 경력 vs 이력사항 상단 기재 경력
-      const sumC = summaryCareerMap[person.name] || null;
+      const sumC = summaryCareerMap[person.name] || (person.selfEvalCareerMonths != null ? { months: person.selfEvalCareerMonths, text: person.selfEvalCareerText } : null);
       const resC = careerCheck.topStatedMonths != null
         ? { months: careerCheck.topStatedMonths, text: careerCheck.statedYears }
         : null;
-      if (sumC && resC && Math.abs(sumC.months - resC.months) >= 1) {
+      if (hasResume && sumC && resC && Math.abs(sumC.months - resC.months) >= 1) {
         careerCheck.status = 'fail';
-        careerCheck.issues.unshift(`경력기간 상이: 총괄표(${sumC.text}) ≠ 이력사항(${resC.text})`);
+        careerCheck.issues.unshift(`경력기간 상이: 기준표(${sumC.text}) ≠ 이력사항(${resC.text})`);
         careerCheck.summary = careerCheck.issues[0];
       }
 
       // Per-person content & evidence shortcomings (기술등급/경력/참여율은 이력사항 블록에서만 검사!)
       const missingFields = [];
-      if (!/(?:특급|고급|중급|초급)/.test(pBlock) && !/경\s*력(?:\s*기\s*간)?\s*[:：]?\s*\d{1,3}\s*(?:년|개월)/.test(pBlock)) {
-        missingFields.push('기술등급/경력 미기재');
-      }
-      if (!/(?:참여율|투입률|\d{1,3}\s*%|투입\s*기간|\d{1,2}\s*개월|\d+(?:\.\d+)?\s*M\/?M)/i.test(pBlock) && !new RegExp(person.name + '[^\\n]{0,60}\\d{1,3}\\s*%').test(pSlice)) {
-        missingFields.push('참여율/투입기간 미기재');
-      }
-      if (/(?:미\s*정|작성\s*요망|TBD|OOO|공\s*란)/i.test(pBlock)) {
-        missingFields.push('미정/공란 표기 존재');
+      if (hasResume) {
+        if (!/(?:특급|고급|중급|초급|\([가나다라]\)|등급\s*[:：\|]?\s*[가나다라])/.test(pBlock) && !/(?:근\s*무\s*)?경\s*력(?:\s*기\s*간)?\s*[:：\|]?\s*\d{1,3}\s*(?:년|개월)/.test(pBlock)) {
+          missingFields.push('기술등급/경력 미기재');
+        }
+        if (!/(?:참여율|투입률|\d{1,3}\s*%|투입\s*기간|\d{1,2}\s*개월|\d+(?:\.\d+)?\s*M\/?M)/i.test(pBlock) && !new RegExp(person.name + '[^\\n]{0,60}\\d{1,3}\\s*%').test(pSlice)) {
+          missingFields.push('참여율/투입기간 미기재');
+        }
+        if (/(?:미\s*정|작성\s*요망|TBD|OOO|공\s*란)/i.test(pBlock)) {
+          missingFields.push('미정/공란 표기 존재');
+        }
       }
 
       const missingEvidences = evidenceSummary
@@ -1193,10 +2107,11 @@
         .map(function (ev) { return ev.label; });
 
       const shortcomings = [];
+      rosterMismatches.forEach(function (rm) { shortcomings.push(rm); });
       missingEvidences.forEach(function (lbl) { shortcomings.push(`${lbl} 미확인`); });
       missingFields.forEach(function (mf) { shortcomings.push(mf); });
-      if (careerCheck.status === 'fail') shortcomings.push(careerCheck.issues[0]);
-      else if (careerCheck.status === 'warn' && careerCheck.issues.length) shortcomings.push(careerCheck.issues[0]);
+      if (hasResume && careerCheck.status === 'fail') shortcomings.push(careerCheck.issues[0]);
+      else if (hasResume && careerCheck.status === 'warn' && careerCheck.issues.length) shortcomings.push(careerCheck.issues[0]);
       projInfo.duplicates.forEach(function (dup) {
         shortcomings.push(`중복 용역: ${dup.title} (${dup.count}회)`);
       });
@@ -1204,6 +2119,8 @@
       return {
         name: person.name,
         roleHint: person.roleHint,
+        hasResume,
+        rosterMismatches,
         evidences,
         missingFields,
         missingEvidences,
@@ -1231,7 +2148,20 @@
       });
     }
 
+    const withResumeCount = perPersonMatrix.filter(function (pm) { return pm.hasResume; }).length;
+    const resumeCheckSummary = {
+      rosterSource: roster.source,
+      rosterSourceKey: roster.sourceKey,
+      total: people.length,
+      withResume: withResumeCount,
+      missingNames: perPersonMatrix.filter(function (pm) { return !pm.hasResume; }).map(function (pm) { return pm.name; }),
+      mismatchedPeople: perPersonMatrix.filter(function (pm) { return pm.hasResume && pm.rosterMismatches.length > 0; }).map(function (pm) { return { name: pm.name, issues: pm.rosterMismatches }; })
+    };
+
     return {
+      rosterSource: roster.source,
+      rosterSourceKey: roster.sourceKey,
+      resumeCheckSummary,
       people,
       contentChecks,
       blankPlaceholders: placeholderMatches,
@@ -1866,6 +2796,17 @@
     }
 
     const enabledItems = (rfpCriteria.items || []).filter(function (it) { return it.enabled !== false; });
+    let cachedPersonnelAudit = null;
+    function getPersonnelAudit(reqEvs) {
+      if (reqEvs && reqEvs.length) {
+        cachedPersonnelAudit = analyzePersonnelSection(docs, reqEvs);
+        return cachedPersonnelAudit;
+      }
+      if (!cachedPersonnelAudit) {
+        cachedPersonnelAudit = analyzePersonnelSection(docs, null);
+      }
+      return cachedPersonnelAudit;
+    }
 
     for (let i = 0; i < enabledItems.length; i += 1) {
       const item = enabledItems[i];
@@ -2043,8 +2984,39 @@
           }
           evidence = best.evidence;
         }
+      } else if (item.checkType === 'personnel_resumes') {
+        const auditForResumes = getPersonnelAudit(null);
+        const rs = auditForResumes.resumeCheckSummary || { rosterSource: auditForResumes.rosterSource, total: 0, withResume: 0, missingNames: [], mismatchedPeople: [] };
+        if (rs.total === 0) {
+          const match = matchAcrossDocs(docs, params.keywords || [item.title], []);
+          if (match.found) {
+            status = 'pass';
+            finding = `정량제안서에서 "${item.title}" 관련 내용이 확인되었습니다. (기준 명단 자동 추출 실패)`;
+            evidence = match.evidence;
+          } else {
+            status = scannedInfo.hasScanned ? 'warn' : 'fail';
+            finding = scannedInfo.hasScanned
+              ? '텍스트에서 참여인력 이력사항을 찾지 못했습니다. 스캔/이미지 여부를 확인하세요.'
+              : '제안서에서 참여인력 이력사항 페이지를 찾지 못했습니다.';
+            actionGuide = '1. 제안업체의 조직 및 인원 현황(또는 자기평가서 ②수행조직 및 수행인력) 기준 전원 이력사항을 첨부하세요.';
+          }
+        } else if (rs.missingNames.length > 0 || rs.mismatchedPeople.length > 0) {
+          status = 'fail';
+          const detailParts = [];
+          if (rs.missingNames.length) detailParts.push(`이력사항 누락: ${rs.missingNames.join(', ')}`);
+          if (rs.mismatchedPeople.length) {
+            detailParts.push(`불일치: ${rs.mismatchedPeople.map(function (mp) { return `${mp.name}(${mp.issues.join(', ')})`; }).join(', ')}`);
+          }
+          finding = `기준(${rs.rosterSource}, ${rs.total}명) 대비 이력사항 확인 ${rs.withResume}/${rs.total}명 · ${detailParts.join(' · ')}`;
+          actionGuide = `${rs.rosterSource} 기준 인원 명단·등급·참여율·직위와 참여인력 이력사항을 일치시키세요.`;
+          evidence = `기준 출처: ${rs.rosterSource} (${rs.withResume}/${rs.total}명 확인)`;
+        } else {
+          status = 'pass';
+          finding = `기준(${rs.rosterSource}, ${rs.total}명)의 참여인력 이력사항이 모두 확인되었고 등급·참여율·직위가 일치합니다.`;
+          evidence = `기준 출처: ${rs.rosterSource} (${rs.withResume}/${rs.total}명 확인)`;
+        }
       } else if (item.checkType === 'personnel_audit') {
-        const audit = analyzePersonnelSection(docs, params.requiredEvidences);
+        const audit = getPersonnelAudit(params.requiredEvidences);
         const missingContent = audit.contentChecks.filter(function (c) { return !c.ok; }).map(function (c) { return c.label; });
         const missingEv = audit.evidenceSummary.filter(function (e) { return e.required && !e.attached; }).map(function (e) { return e.label; });
         const partialEv = audit.evidenceSummary.filter(function (e) { return e.required && e.status === 'partial'; }).map(function (e) { return `${e.label}(${e.occurrenceCount}건/${audit.people.length}명)`; });
@@ -2154,7 +3126,7 @@
         });
         continue;
       } else if (item.checkType === 'key_personnel_projects') {
-        const auditForPeople = analyzePersonnelSection(docs, null);
+        const auditForPeople = getPersonnelAudit(null);
         const kpResult = analyzeKeyPersonnelProjects(docs, auditForPeople.people);
         const finalNote = kpResult.hasFinalCompletedFilter ? ' (최종완료 기준)' : '';
         if (kpResult.totalCount === 0) {

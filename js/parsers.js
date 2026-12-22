@@ -44,22 +44,29 @@
     }
   }
 
-  function reconstructLinesFromPdfItems(items) {
-    if (!items || !items.length) return '';
+  function extractPositionedPdfItems(items) {
+    if (!items || !items.length) return [];
     const positioned = [];
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       if (!item || typeof item.str !== 'string') continue;
-      const str = item.str;
-      if (str.length === 0) continue;
+      if (item.str.length === 0) continue;
       const tx = item.transform || [1, 0, 0, 1, 0, 0];
       const x = tx[4] || 0;
       const y = tx[5] || 0;
-      const width = item.width || 0;
-      const height = Math.abs(item.height || tx[3] || 10);
-      positioned.push({ str, x, y, width, height });
+      const w = item.width || 0;
+      const h = Math.abs(item.height || tx[3] || 10);
+      positioned.push({ str: item.str, x, y, w, h });
     }
-    if (!positioned.length) return '';
+    return positioned;
+  }
+
+  function reconstructLinesFromPdfItems(items) {
+    const rawItems = extractPositionedPdfItems(items);
+    if (!rawItems.length) return '';
+    const positioned = rawItems.map(function (it) {
+      return { str: it.str, x: it.x, y: it.y, width: it.w, height: it.h };
+    });
 
     // Group by Y coordinate (top to bottom) within ~3.5px tolerance
     positioned.sort(function (a, b) {
@@ -139,6 +146,7 @@
     for (let p = 1; p <= pdfDoc.numPages; p += 1) {
       const page = await pdfDoc.getPage(p);
       const textContent = await page.getTextContent({ normalizeWhitespace: true });
+      const pdfItems = extractPositionedPdfItems(textContent.items);
       const pageText = normalizeText(reconstructLinesFromPdfItems(textContent.items));
       const charCount = getCharCount(pageText);
 
@@ -172,7 +180,8 @@
         hasEmbeddedImage,
         isScanned,
         isHybridImage,
-        ocrApplied: false
+        ocrApplied: false,
+        pdfItems: charCount >= 25 ? pdfItems : []
       });
       fullParts.push(pageText ? `[${p}쪽]\n${pageText}` : `[${p}쪽] (텍스트 미감지 - 스캔 이미지 가능)`);
     }
