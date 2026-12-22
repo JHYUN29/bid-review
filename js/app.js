@@ -598,7 +598,9 @@
       let icon = '·';
       let note = '선택/미감지';
       if (ev.status === 'ok') {
-        cls = 'is-ok'; icon = '✓'; note = `첨부됨(${ev.occurrenceCount}건)`;
+        cls = 'is-ok';
+        icon = '✓';
+        note = ev.isBundledWithInsurance ? `4대보험 묶음첨부(${ev.occurrenceCount}건)` : `첨부됨(${ev.occurrenceCount}건)`;
       } else if (ev.status === 'partial') {
         cls = 'is-warn'; icon = '⚠'; note = `부분(${ev.occurrenceCount}건/${audit.people.length}명)`;
       } else if (ev.status === 'missing') {
@@ -655,6 +657,31 @@
     `;
   }
 
+  function renderPersonnelOrgChartBox(details) {
+    if (!details || !details.orgChart) return '';
+    const oc = details.orgChart;
+    const pagesText = (oc.matchedPages && oc.matchedPages.length)
+      ? oc.matchedPages.map(function (p) { return `${p.pageNumber}쪽`; }).join(', ')
+      : '미감지';
+    const imgChip = oc.hasOrgImage
+      ? '<span class="audit-chip is-ok">✓ 조직도 이미지 감지</span>'
+      : '<span class="audit-chip is-warn">✕ 이미지 미감지</span>';
+    const teamChips = (oc.teamNames && oc.teamNames.length)
+      ? oc.teamNames.map(function (t) { return `<span class="audit-chip is-ok">${escapeHtml(t)}</span>`; }).join(' ')
+      : '<span class="audit-chip is-warn">부서/팀명 미감지</span>';
+    return `
+      <div class="audit-box">
+        <div class="audit-section-label">참여인력 총괄표 (조직도 이미지 · 부서/팀명 진단)</div>
+        <div class="audit-chips">
+          <span class="audit-chip ${oc.hasOrgPage ? 'is-ok' : 'is-miss'}">감지 페이지: ${escapeHtml(pagesText)}</span>
+          ${imgChip}
+        </div>
+        <div class="audit-section-label">조직도 내 감지된 부서명 / 팀명</div>
+        <div class="audit-chips">${teamChips}</div>
+      </div>
+    `;
+  }
+
   function renderKeyPersonnelProjectsBox(details) {
     if (!details || !details.keyPersonnelProjects) return '';
     const kp = details.keyPersonnelProjects;
@@ -662,21 +689,33 @@
     if (!kp.entries || !kp.entries.length) return '';
 
     const tbody = kp.entries.map(function (e) {
-      const evCell = e.evidenceFound
-        ? `<span class="audit-chip is-ok">✓ ${escapeHtml(e.evidenceType || '증빙확인')}</span>`
-        : `<span class="audit-chip ${hasScanned ? 'is-warn' : 'is-miss'}">${hasScanned ? '⚠ 스캔 확인필요' : '✕ 증빙 미확인'}</span>`;
+      const statusTag = e.isFinalCompleted
+        ? ' <span class="audit-chip is-ok" style="padding:1px 5px;font-size:11px">최종완료</span>'
+        : '';
+      let evCell;
+      if (e.excluded) {
+        evCell = '<span class="audit-chip" style="background:#f3f4f6;color:#6b7280;border-color:#d1d5db">증빙 제외 (최종완료 아님)</span>';
+      } else if (e.evidenceFound) {
+        evCell = `<span class="audit-chip is-ok">✓ ${escapeHtml(e.evidenceType || '증빙확인')}</span>`;
+      } else {
+        evCell = `<span class="audit-chip ${hasScanned ? 'is-warn' : 'is-miss'}">${hasScanned ? '⚠ 스캔 확인필요' : '✕ 증빙 미확인'}</span>`;
+      }
       return `<tr>
         <td>${escapeHtml(e.personName)}</td>
-        <td class="audit-cell-left">${escapeHtml(e.projectName)}</td>
+        <td class="audit-cell-left">${escapeHtml(e.projectName)}${statusTag}</td>
         <td>${escapeHtml(e.period || '-')}</td>
         <td>${escapeHtml(e.client || '-')}</td>
         <td>${evCell}</td>
       </tr>`;
     }).join('');
 
+    const titleNote = kp.hasFinalCompletedFilter
+      ? `핵심투입인력 유사사업 수행실적 목록 (최종완료 기준 ${kp.verifiedCount}/${kp.totalCount}건 증빙 확인${kp.excludedCount ? ` · 제외 ${kp.excludedCount}건` : ''})`
+      : `핵심투입인력 유사사업 수행실적 목록 (${kp.verifiedCount}/${kp.totalCount}건 증빙 확인)`;
+
     return `
       <div class="audit-box">
-        <div class="audit-section-label">핵심투입인력 유사사업 수행실적 목록 (${kp.verifiedCount}/${kp.totalCount}건 증빙 확인)</div>
+        <div class="audit-section-label">${titleNote}</div>
         <table class="audit-mini-table">
           <thead><tr><th>핵심인력</th><th>유사사업 용역명</th><th>수행기간</th><th>발주처</th><th>증빙 첨부</th></tr></thead>
           <tbody>${tbody}</tbody>
@@ -731,6 +770,7 @@
           <td>${badge}</td>
           <td>
             <div>${escapeHtml(r.finding)}</div>
+            ${renderPersonnelOrgChartBox(r.details)}
             ${renderPersonnelAuditBox(r.details)}
             ${renderKeyPersonnelProjectsBox(r.details)}
             <div class="muted-note" style="margin-top:3px"><strong>기준:</strong> ${escapeHtml(r.criterionSummary)}</div>

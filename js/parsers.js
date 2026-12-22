@@ -160,7 +160,7 @@
       }
 
       const isScanned = charCount < 25;
-      const isHybridImage = !isScanned && hasEmbeddedImage && charCount < 450;
+      const isHybridImage = !isScanned && hasEmbeddedImage && charCount < 650;
       if (isScanned || isHybridImage) scannedPages.push(p);
       if (isHybridImage) hybridPages.push(p);
 

@@ -387,13 +387,14 @@
     }
   ];
 
-  const META_LABEL_BOUNDARY_RE = /(?:[ \t]{2,}|\s*\|\s*|\s+)(?=(?:공\s*고\s*번\s*호|공\s*고\s*명|사\s*업\s*명|용\s*역\s*명|과\s*업\s*명|건\s*명|수\s*요\s*기\s*관|발\s*주\s*기\s*관|공\s*고\s*기\s*관|주\s*관\s*기\s*관|발\s*주\s*처|수\s*요\s*처|공\s*고\s*일\s*자?|입\s*찰\s*공\s*고\s*일|제\s*출\s*마\s*감|입\s*찰\s*마\s*감|마\s*감\s*일\s*시|제\s*출\s*기\s*한|접\s*수\s*기\s*한|제\s*출\s*일\s*시|사\s*업\s*예\s*산|추\s*정\s*가\s*격|기\s*초\s*금\s*액|사\s*업\s*비|예\s*산\s*액|사\s*업\s*기\s*간|용\s*역\s*기\s*간|계\s*약\s*방\s*법|낙\s*찰\s*자\s*결\s*정|입\s*찰\s*방\s*식|공\s*동\s*수\s*급)\s*[:：|]?)/;
+  const META_LABEL_BOUNDARY_RE = /(?:[ \t]{2,}|\s*\|\s*|\s+)(?=(?:공\s*고\s*번\s*호|공\s*고\s*명|사\s*업\s*명|용\s*역\s*명|과\s*업\s*명|건\s*명|수\s*요\s*기\s*관|발\s*주\s*기\s*관|공\s*고\s*기\s*관|주\s*관\s*기\s*관|발\s*주\s*처|수\s*요\s*처|공\s*고\s*일\s*자?|입\s*찰\s*공\s*고\s*일|제\s*출\s*마\s*감|입\s*찰\s*마\s*감|마\s*감\s*일\s*시|제\s*출\s*기\s*한|접\s*수\s*기\s*한|제\s*출\s*일\s*시|사\s*업\s*예\s*산|추\s*정\s*가\s*격|기\s*초\s*금\s*액|사\s*업\s*비|예\s*산\s*액|사\s*업\s*기\s*간|용\s*역\s*기\s*간|계\s*약\s*방\s*법|낙\s*찰\s*자\s*결\s*정|입\s*찰\s*방\s*식|입\s*찰\s*방\s*법|공\s*동\s*수\s*급|입\s*찰\s*구\s*분|공\s*고\s*구\s*분|계\s*약\s*구\s*분|진\s*행\s*상\s*태|구\s*분|담\s*당\s*자|부\s*서\s*명|납\s*품\s*장\s*소|참\s*가\s*자\s*격|비\s*고|내\s*용)\s*[:：|]?)/;
 
-  const NEXT_LINE_IS_LABEL_RE = /^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[■□●○▪▫◆◇▶▷\-·*]|\|)?\s*(?:공\s*고\s*번\s*호|공\s*고\s*명|사\s*업\s*명|용\s*역\s*명|과\s*업\s*명|건\s*명|수\s*요\s*기\s*관|발\s*주\s*기\s*관|공\s*고\s*기\s*관|주\s*관\s*기\s*관|발\s*주\s*처|수\s*요\s*처|공\s*고\s*일|제\s*출\s*마\s*감|입\s*찰\s*마\s*감|마\s*감\s*일\s*시|제\s*출\s*기\s*한|접\s*수\s*기\s*한|사\s*업\s*예\s*산|추\s*정\s*가\s*격|기\s*초\s*금\s*액|계\s*약\s*방\s*법|낙\s*찰\s*자\s*결\s*정|입\s*찰\s*방\s*식|공\s*동\s*수\s*급)\b/;
+  const NEXT_LINE_IS_LABEL_RE = /^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[■□●○▪▫◆◇▶▷◦•ㆍ◈❖‣※\-·*]|\|)?\s*(?:공\s*고\s*번\s*호|공\s*고\s*명|사\s*업\s*명|용\s*역\s*명|과\s*업\s*명|건\s*명|수\s*요\s*기\s*관|발\s*주\s*기\s*관|공\s*고\s*기\s*관|주\s*관\s*기\s*관|발\s*주\s*처|수\s*요\s*처|공\s*고\s*일|제\s*출\s*마\s*감|입\s*찰\s*마\s*감|마\s*감\s*일\s*시|제\s*출\s*기\s*한|접\s*수\s*기\s*한|사\s*업\s*예\s*산|추\s*정\s*가\s*격|기\s*초\s*금\s*액|계\s*약\s*방\s*법|낙\s*찰\s*자\s*결\s*정|입\s*찰\s*방\s*식|입\s*찰\s*방\s*법|공\s*동\s*수\s*급|입\s*찰\s*구\s*분|공\s*고\s*구\s*분|진\s*행\s*상\s*태|구\s*분|담\s*당\s*자|부\s*서\s*명|납\s*품\s*장\s*소|참\s*가\s*자\s*격|비\s*고)\b/;
 
   const LEGAL_ACT_RE = /(?:에\s*관한\s*법률|시행령|시행규칙|계약예규|법률\s*제\s*\d+|대통령령|행정안전부\s*예규|기획재정부\s*예규|고시\s*제|훈령\s*제)/;
   const BAD_PROJECT_START_RE = /^(?:은|는|이|가|을|를|의|에|과|와|및|등|또는|확인|기재|참조|참고|별도|아래|상동|해당|본\s*입찰|다음|각\s*호|관련|제출|작성|유의|※)/;
   const BAD_PROJECT_END_RE = /(?:한다|합니다|바랍니다|하여야|요함|제출함|기재함|확인함|않는다|없다|있다|됨|임)\.?$/;
+  const HEADER_NOISE_WORD_RE = /^(?:입찰구분|진행상태|공고구분|계약구분|구분|비고|내용|담당자|부서명|금액|예산|기간|일시|방법|장소|입찰방법|사업예산|추정가격|수요기관|발주기관|공고번호|공고일|마감일시)$/;
 
   function isValidProjectName(val) {
     if (!val) return false;
@@ -402,7 +403,12 @@
     if (LEGAL_ACT_RE.test(s)) return false;
     if (BAD_PROJECT_START_RE.test(s)) return false;
     if (BAD_PROJECT_END_RE.test(s)) return false;
-    if (/^(?:입찰공고|제안요청서|공고문|해당없음|미정|상동|용역입찰공고)$/.test(s.replace(/\s+/g, ''))) return false;
+    const compact = s.replace(/\s+/g, '');
+    if (/^(?:입찰공고|제안요청서|공고문|해당없음|미정|상동|용역입찰공고)$/.test(compact)) return false;
+    if (HEADER_NOISE_WORD_RE.test(compact)) return false;
+    // Reject table-header noise like "입찰구분 진행상태" or "구분 내용 비고"
+    const words = s.split(/[\s,·\/|]+/).filter(Boolean);
+    if (words.length >= 1 && words.every(function (w) { return HEADER_NOISE_WORD_RE.test(w.replace(/\s+/g, '')); })) return false;
     // Reject comma-separated label lists like "사업명, 사업기간 등을 기재"
     if (/등을\s*(?:기재|작성|제출|명시|확인)/.test(s)) return false;
     if (/^(?:사업명|공고명|용역명|사업기간|수요기관)\s*[,·]/.test(s)) return false;
@@ -508,13 +514,23 @@
       for (let i = 0; i < labelSources.length; i += 1) {
         const label = labelSources[i] + optParen;
         const explicitRe = new RegExp(
-          '(?:^|\\n)[ \\t]*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷\\-·*]|\\|)?[ \\t]*' +
+          '(?:^|\\n)[ \\t]*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷◦•ㆍ◈❖‣※\\-·*]|\\|)?[ \\t]*' +
           '(?:' + label + ')[ \\t]*(?:[:：\\|]|\\t|[ ]{2,})[ \\t]*([^\\n]{' + minLen + ',130})',
           'i'
         );
         const m = targetText.match(explicitRe);
         if (m && m[1]) {
           const val = cleanFieldValue(m[1], maxLen);
+          if (acceptVal(val, false)) return val;
+        }
+        // Mid-line 2-column table match (e.g. "사업명 ...   발주기관  한국디지털원")
+        const midColRe = new RegExp(
+          '(?:[ \\t]{2,}|\\t|\\|)[ \\t]*(?:' + label + ')[ \\t]*(?:[:：\\|]|\\t|[ ]{2,})[ \\t]*([^\\n]{' + minLen + ',130})',
+          'i'
+        );
+        const mc = targetText.match(midColRe);
+        if (mc && mc[1]) {
+          const val = cleanFieldValue(mc[1], maxLen);
           if (acceptVal(val, false)) return val;
         }
         // Inline mid-line label with explicit colon or pipe (e.g. "A | 사업명: B")
@@ -530,7 +546,7 @@
       const lines = targetText.split('\n');
       for (let i = 0; i < labelSources.length; i += 1) {
         const labelRe = new RegExp(
-          '^\\s*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷\\-·*]|\\|)?\\s*(?:' + labelSources[i] + optParen + ')\\s*[:：\\|]?\\s*$',
+          '^\\s*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷◦•ㆍ◈❖‣※\\-·*]|\\|)?\\s*(?:' + labelSources[i] + optParen + ')\\s*[:：\\|]?\\s*$',
           'i'
         );
         for (let li = 0; li < lines.length - 1; li += 1) {
@@ -551,7 +567,7 @@
         for (let i = 0; i < labelSources.length; i += 1) {
           const label = labelSources[i] + optParen;
           const singleRe = new RegExp(
-            '(?:^|\\n)[ \\t]*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷\\-·*]|\\|)?[ \\t]*' +
+            '(?:^|\\n)[ \\t]*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷◦•ㆍ◈❖‣※\\-·*]|\\|)?[ \\t]*' +
             '(?:' + label + ')[ ]+([^\\n]{' + minLen + ',130})',
             'i'
           );
@@ -575,7 +591,11 @@
     ]);
 
     let projectName = extractFieldValue(text, [
+      '입\\s*찰\\s*공\\s*고\\s*명',
       '공\\s*고\\s*명',
+      '공\\s*고\\s*제\\s*목',
+      '사\\s*업\\s*건\\s*명',
+      '용\\s*역\\s*건\\s*명',
       '사\\s*업\\s*명',
       '용\\s*역\\s*명',
       '입\\s*찰\\s*건\\s*명',
@@ -1019,7 +1039,10 @@
     let m;
     while ((m = re.exec(text)) !== null) {
       const label = normalizeSpace(m[1]);
-      let title = normalizeSpace(m[2]).replace(/[\[\]\(\)]+$/g, '').trim();
+      let title = normalizeSpace(m[2]).replace(/[\[\]]+$/g, '').trim();
+      if (/\)$/.test(title) && (title.match(/\(/g) || []).length < (title.match(/\)/g) || []).length) {
+        title = title.slice(0, -1).trim();
+      }
       if (/^[-–—]/.test(title)) title = title.slice(1).trim();
       const key = label.replace(/\s+/g, '');
       if (seen.has(key) || title.length < 2) continue;
@@ -1159,10 +1182,14 @@
     const evalText = quantSection.found ? quantSection.text : text;
 
     let projectName = extractFieldValue(text, [
+      '사\\s*업\\s*건\\s*명',
+      '용\\s*역\\s*건\\s*명',
       '사\\s*업\\s*명',
       '용\\s*역\\s*명',
       '과\\s*업\\s*명',
+      '입\\s*찰\\s*공\\s*고\\s*명',
       '공\\s*고\\s*명',
+      '공\\s*고\\s*제\\s*목',
       '건\\s*명'
     ], { minLen: 4, maxLen: 95, validator: isValidProjectName, searchScopeLen: 2500 });
     if (!projectName) {
@@ -1275,7 +1302,8 @@
       {
         title: '참여인력 총괄표 (조직도/투입계획)',
         kw: ['참여인력 총괄', '투입인력 총괄', '참여기술자 총괄', '인력 총괄표', '투입인력 현황', '참여인력 현황', '참여기술자 현황', '인력투입계획', '참여인력 편성', '참여인력 구성', '사업수행조직', '조직도', '투입계획', '보유인력 현황', '총괄표'],
-        always: true
+        always: true,
+        checkType: 'personnel_org_chart'
       },
       { title: '참여인력 이력사항', kw: ['이력사항', '개인별 이력', '참여인력 이력', '기술자 이력', '인력이력'], always: true },
       { title: '재직증명서 (공고일 기준 재직 확인)', kw: ['재직증명서'], always: false },
@@ -1284,7 +1312,7 @@
       { title: '자격증 사본', kw: ['자격증', '기술사', '정보처리기사', '감리사', '자격확인서'], always: false },
       {
         title: '학력증명서 (졸업증명서)',
-        kw: ['학력증명서', '졸업증명서', '학위수여증명서', '학위증명서', '최종학력증명서', '졸업예정증명서', '졸업하였음을 증명'],
+        kw: ['졸업증명서', '졸업증명', '졸업장', '학력증명서', '학위수여증명서', '학위증명서', '학위기', '최종학력증명서', '졸업예정증명서', '졸업하였음을 증명', '학위를 수여', 'CERTIFICATE OF GRADUATION', 'DIPLOMA'],
         always: false
       }
     ];
@@ -1297,10 +1325,16 @@
         id: makeId('rfp_per'),
         category: 'personnel',
         title: pd.title,
-        requirement: hit ? '제안요청서 참여인력 평가/증빙 요구 서류' : '참여인력 기본 필수 구성',
+        requirement: hit
+          ? (pd.checkType === 'personnel_org_chart'
+            ? '참여인력 총괄표(조직도) 이미지 첨부 및 조직도 내 부서명/팀명 기재 여부를 확인합니다.'
+            : '제안요청서 참여인력 평가/증빙 요구 서류')
+          : (pd.checkType === 'personnel_org_chart'
+            ? '참여인력 총괄표(조직도) 이미지 첨부 및 조직도 내 부서명/팀명 기재 여부를 확인합니다.'
+            : '참여인력 기본 필수 구성'),
         requiredLevel: pd.title.indexOf('학력') >= 0 ? '조건부' : '필수',
         enabled: true,
-        checkType: 'keyword',
+        checkType: pd.checkType || 'keyword',
         params: { keywords: pd.kw },
         evidence: hit ? hit.snippet : ''
       });
@@ -1326,14 +1360,18 @@
       { key: 'insurance', label: '4대보험가입증명서', kw: ['4대보험', '4대사회보험', '건강보험자격득실', '국민연금', '가입내역서', '가입증명서', '사업장가입자명부'] },
       { key: 'career', label: '경력증명서', kw: ['경력증명서', '소프트웨어기술자 경력', 'SW기술자 경력', '경력확인서'] },
       { key: 'license', label: '자격증 사본', kw: ['자격증', '기술사', '정보처리기사', '감리사'] },
-      { key: 'education', label: '학력증명서', kw: ['학력증명서', '졸업증명서', '학위수여증명서', '학위증명서', '최종학력증명서', '졸업하였음을 증명'] }
+      {
+        key: 'education',
+        label: '학력증명서',
+        kw: ['졸업증명서', '졸업증명', '졸업장', '학력증명서', '학위수여증명서', '학위증명서', '학위기', '최종학력증명서', '졸업예정증명서', '졸업하였음을 증명', '학위를 수여', 'CERTIFICATE OF GRADUATION', 'DIPLOMA']
+      }
     ].map(function (ev) {
       const hit = findFirstKeyword(personnelSection, ev.kw) || findFirstKeyword(evalText, ev.kw) || findFirstKeyword(text, ev.kw);
       return {
         key: ev.key,
         label: ev.label,
         kw: ev.kw,
-        required: !!hit && ev.key !== 'education'
+        required: !!hit
       };
     });
 
@@ -1367,27 +1405,49 @@
     const performanceScore = extractScoreNear(evalText, /(?:수행실적|유사실적|사업실적)/)
       || extractScoreNear(text, /(?:수행실적|유사실적|사업실적)/);
 
+    // Isolate 수행실적/유사용역 subsection inside evalText and skip 신인도/행정처분/재무 lines!
+    const perfSubSection = extractSectionSlice(evalText, [
+      /(?:유\s*사\s*(?:사\s*업|용\s*역)\s*)?수\s*행\s*실\s*적/,
+      /사\s*업\s*실\s*적/,
+      /기\s*술\s*수\s*행\s*실\s*적/
+    ], 1600);
+    const nonPerfNoiseRe = /(?:부정당|제재|행정처분|신인도|벌점|지체상금|재무제표|결산|매출액|신용평가)/;
+    const perfLineHintRe = /(?:실적|유사|완료|종료|준공|용역|사업)/;
+
     const periodPatterns = [
       /(?:제출\s*마감일|입찰\s*마감일|접수\s*마감일|공고일|기준일)[^\n]{0,35}?(\d{1,2})\s*년\s*(?:이내|간)/,
       /최근\s*(\d{1,2})\s*년\s*(?:이내|간)?[^\n]{0,35}(?:실적|완료|종료|준공|사업|용역)/,
       /(?:실적|수행실적|유사실적)[^\n]{0,45}(?:최근\s*)?(\d{1,2})\s*년\s*(?:이내|간)/,
       /(\d{1,2})\s*년\s*이내[^\n]{0,35}(?:완료|종료|준공|실적)/
     ];
-    let recentYears = null;
-    let recentMatch = null;
-    let recentSource = evalText;
-    for (let i = 0; i < periodPatterns.length; i += 1) {
-      const m = evalText.match(periodPatterns[i]);
-      if (m) { recentMatch = m; recentYears = parseInt(m[1], 10); recentSource = evalText; break; }
-    }
-    if (!recentMatch && evalText !== text) {
-      for (let i = 0; i < periodPatterns.length; i += 1) {
-        const m = text.match(periodPatterns[i]);
-        if (m) { recentMatch = m; recentYears = parseInt(m[1], 10); recentSource = text; break; }
+
+    function scanPerfPeriodLines(srcText, inPerfSub) {
+      if (!srcText) return null;
+      const lines = srcText.split('\n');
+      for (let pi = 0; pi < periodPatterns.length; pi += 1) {
+        const re = periodPatterns[pi];
+        for (let li = 0; li < lines.length; li += 1) {
+          const ln = lines[li];
+          if (!ln || nonPerfNoiseRe.test(ln)) continue;
+          if (!inPerfSub && !perfLineHintRe.test(ln)) continue;
+          const lm = ln.match(re);
+          if (lm) {
+            return {
+              years: parseInt(lm[1], 10),
+              snippet: normalizeSpace(ln).slice(0, 140)
+            };
+          }
+        }
       }
+      return null;
     }
 
-    const recentSnippet = recentMatch ? extractSnippet(recentSource, recentMatch.index, 100) : '';
+    const perfPeriodHit = scanPerfPeriodLines(perfSubSection, true)
+      || scanPerfPeriodLines(evalText, false)
+      || (evalText !== text ? scanPerfPeriodLines(text, false) : null);
+
+    const recentYears = perfPeriodHit ? perfPeriodHit.years : null;
+    const recentSnippet = perfPeriodHit ? perfPeriodHit.snippet : '';
     let periodBase = 'deadline';
     if (recentSnippet) {
       if (/마감일/.test(recentSnippet)) periodBase = 'deadline';
@@ -1500,7 +1560,24 @@
     const forms = extractRfpForms(text);
     for (let i = 0; i < forms.length; i += 1) {
       const f = forms[i];
-      if (/일반현황|인력|실적|경영|신용|재무|신인도|행정처분|서약|확약|동의|참가|자본금|매출/.test(f.title)) {
+      if (/일반현황|인력|실적|경영|신용|재무|신인도|행정처분|서약|확약|동의|참가|자본금|매출|자기평가|경영실태/.test(f.title)) {
+        const kwSet = new Set();
+        const addKw = function (val) {
+          const clean = normalizeSpace(val);
+          if (clean && clean.length >= 2) kwSet.add(clean);
+        };
+        addKw(f.label);
+        const fullClean = normalizeSpace(f.title.replace(/[①-⑮]/g, ' ').replace(/[()]/g, ' '));
+        addKw(fullClean);
+        const baseBeforeParen = normalizeSpace(f.title.split('(')[0].replace(/[①-⑮]/g, ''));
+        addKw(baseBeforeParen);
+        const parenMatches = f.title.match(/\(([^)]+)\)/g) || [];
+        parenMatches.forEach(function (pm) {
+          const innerCore = normalizeSpace(pm.slice(1, -1).replace(/[①-⑮]/g, '').replace(/^\d+\s*[.\)]\s*/, ''));
+          addKw(innerCore);
+        });
+        addKw(f.title.split(' ')[0]);
+
         items.push({
           id: makeId('rfp_form'),
           category: 'etc',
@@ -1509,7 +1586,7 @@
           requiredLevel: '필수',
           enabled: true,
           checkType: 'keyword',
-          params: { keywords: [f.label, f.title.split(' ')[0]].filter(Boolean) },
+          params: { keywords: Array.from(kwSet) },
           evidence: f.snippet
         });
       }
