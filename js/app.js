@@ -818,13 +818,23 @@
       const thead = '<th>성명 (역할)</th><th>부족한 항목 (내용·증빙)</th><th>경력기간 검토</th><th>중복 참여용역</th><th>증빙 요약</th>';
       const tbody = audit.perPersonMatrix.map(function (pm) {
         const roleText = pm.roleHint ? ` <span class="muted-note">(${escapeHtml(pm.roleHint)})</span>` : '';
-        const shortHtml = (pm.shortcomings && pm.shortcomings.length)
-          ? pm.shortcomings.map(function (s) { return `<span class="audit-chip is-miss" style="margin:1px">${escapeHtml(s)}</span>`; }).join(' ')
+        const shortItems = (pm.shortcomings || []).map(function (s) {
+          return `<span class="audit-chip is-miss" style="margin:1px">${escapeHtml(s)}</span>`;
+        });
+        const warnItems = (pm.softWarnings || []).map(function (w) {
+          return `<span class="audit-chip is-warn" style="margin:1px">⚠ ${escapeHtml(w)}</span>`;
+        });
+        const shortHtml = (shortItems.length || warnItems.length)
+          ? shortItems.concat(warnItems).join(' ')
           : '<span class="audit-chip is-ok">없음</span>';
 
         const cc = pm.careerCheck || { status: 'warn', summary: '미확인' };
         const ccCls = cc.status === 'ok' ? 'is-ok' : (cc.status === 'fail' ? 'is-miss' : 'is-warn');
-        const careerHtml = `<span class="audit-chip ${ccCls}">${escapeHtml(cc.summary)}</span>`;
+        const certCmp = pm.careerCertComparison;
+        const certCmpHtml = (certCmp && certCmp.status === 'warn')
+          ? `<div style="margin-top:3px"><span class="audit-chip is-warn">⚠ ${escapeHtml(certCmp.message)} (확인필요)</span></div>`
+          : '';
+        const careerHtml = `<span class="audit-chip ${ccCls}">${escapeHtml(cc.summary)}</span>${certCmpHtml}`;
 
         const dupHtml = (pm.duplicateProjects && pm.duplicateProjects.length)
           ? pm.duplicateProjects.map(function (d) { return `<span class="audit-chip is-miss">⚠ ${escapeHtml(d.title)} (${d.count}회)</span>`; }).join(' ')

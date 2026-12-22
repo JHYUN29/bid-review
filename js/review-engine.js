@@ -693,9 +693,13 @@
   }
 
   const EDUCATION_KEYWORDS = [
-    '졸업증명서', '졸업증명', '졸업장', '학력증명서', '학위수여증명서', '학위증명서',
-    '학위기', '최종학력증명서', '졸업예정증명서', '졸업하였음을 증명', '학위를 수여',
-    'CERTIFICATE OF GRADUATION', 'DIPLOMA'
+    '졸업증명서', '졸업증명', '졸업장', '학력증명서', '학위수여증명서', '학위수여증명',
+    '학위증명서', '학위증명', '학위수여', '학위기', '최종학력증명서', '졸업예정증명서',
+    '수료증명서', '수료증명', '학위번호', '졸업번호', '졸업일자', '학위수여일',
+    '학사학위', '석사학위', '박사학위', '학위를 수여함', '학위를 수여',
+    '졸업하였음을 증명', '졸업함을 증명', '졸업하였음을', '수료하였음을 증명',
+    'CERTIFICATE OF GRADUATION', 'DEGREE CERTIFICATE', 'CERTIFICATE OF DEGREE',
+    'DIPLOMA', 'BACHELOR', 'MASTER'
   ];
 
   function hasEducationEvidenceText(text) {
@@ -709,15 +713,141 @@
         if (re && re.test(text)) return kw;
       }
     }
-    // Combo check: 대학교/대학원/UNIVERSITY + 졸업/학위/총장 on same page (outside TOC/이력사항 header)
-    const header = text.slice(0, 140);
-    const isResumeHeader = /(?:참\s*여\s*인\s*력\s*이\s*력|개\s*인\s*별\s*이\s*력|이\s*력\s*사\s*항)/.test(header);
-    if (!isResumeHeader) {
-      const hasUniv = /(?:대\s*학\s*교|대\s*학\s*원|UNIVERSITY)/i.test(text);
-      const hasGrad = /(?:졸\s*업|학\s*위|총\s*장)/i.test(text);
+    // Combo check: 대학교/대학원/대학/UNIVERSITY/COLLEGE + 졸업/학위/수료/총장/학장 on same page (outside TOC/이력사항/조직표)
+    const header = text.slice(0, 180);
+    const isNonCertHeader = /(?:참\s*여\s*인\s*력\s*이\s*력|개\s*인\s*별\s*이\s*력|이\s*력\s*사\s*항|조\s*직\s*및\s*인\s*원|자\s*기\s*평\s*가\s*서|참\s*여\s*인\s*력\s*총\s*괄)/.test(header);
+    if (!isNonCertHeader) {
+      const hasUniv = /(?:대\s*학\s*교|대\s*학\s*원|대\s*학|UNIVERSITY|COLLEGE)/i.test(text);
+      const hasGrad = /(?:졸\s*업|학\s*위|수\s*료|총\s*장|학\s*장|증명합니다|수여함)/i.test(text);
       if (hasUniv && hasGrad) return '졸업/학위 문구(대학교·총장 등)';
     }
     return '';
+  }
+
+  function pageHasPersonName(pageText, name) {
+    if (!pageText || !name) return false;
+    if (pageText.indexOf(name) >= 0) return true;
+    const spaced = name.split('').map(function (c) {
+      return c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }).join('\\s*');
+    return new RegExp(spaced).test(pageText);
+  }
+
+  function isSummaryOnlyPersonnelPage(pageText) {
+    if (!pageText) return false;
+    const head = pageText.slice(0, 220);
+    const isSummary = /(?:참\s*여\s*인\s*력\s*이\s*력|개\s*인\s*별\s*이\s*력|이\s*력\s*사\s*항|조\s*직\s*및\s*인\s*원|자\s*기\s*평\s*가\s*서|참\s*여\s*인\s*력\s*총\s*괄|수\s*행\s*사\s*업\s*현\s*황)/.test(head);
+    if (!isSummary) return false;
+    const hasExplicitCert = /(?:졸\s*업\s*증\s*명|학\s*위\s*증\s*명|학\s*위\s*수\s*여\s*증\s*명|학\s*력\s*증\s*명|학\s*위\s*기|졸\s*업\s*장|수\s*료\s*증\s*명|경\s*력\s*증\s*명|경\s*력\s*확\s*인\s*서|재\s*직\s*증\s*명|사\s*업\s*장\s*가\s*입\s*자\s*명\s*부)/.test(pageText);
+    return !hasExplicitCert;
+  }
+
+  function extractCareerCertPeriodForPerson(allPages, personName, people, utils) {
+    const careerRe = /(?:경\s*력\s*증\s*명\s*서|경\s*력\s*확\s*인\s*서|SW\s*기\s*술\s*자\s*경\s*력|소\s*프\s*트\s*웨\s*어\s*기\s*술\s*자\s*경\s*력)/i;
+    const matchedSlices = [];
+
+    for (let pi = 0; pi < (allPages || []).length; pi += 1) {
+      const pg = allPages[pi];
+      const txt = pg.text || '';
+      if (!txt || isSummaryOnlyPersonnelPage(txt)) continue;
+      if (!careerRe.test(txt)) continue;
+      if (!pageHasPersonName(txt, personName)) continue;
+
+      const normTxt = normalizeSpacedNamesInText(txt);
+      const otherNames = (people || []).filter(function (op) {
+        return op.name !== personName && normTxt.indexOf(op.name) >= 0;
+      });
+      if (otherNames.length === 0) {
+        matchedSlices.push(normTxt);
+      } else {
+        const idx = normTxt.indexOf(personName);
+        if (idx >= 0) {
+          let start = 0;
+          let end = normTxt.length;
+          otherNames.forEach(function (op) {
+            let oPos = normTxt.indexOf(op.name);
+            while (oPos >= 0) {
+              if (oPos < idx && oPos > start) start = oPos;
+              if (oPos > idx && oPos < end) end = oPos;
+              oPos = normTxt.indexOf(op.name, oPos + op.name.length);
+            }
+          });
+          matchedSlices.push(normTxt.slice(start, end));
+        }
+      }
+    }
+
+    if (!matchedSlices.length) {
+      return { found: false, totalMonths: 0, text: '' };
+    }
+
+    const exclLineRe = /(?:발급일|발행일|작성일|생년월일|주민등록번호|공고일|유효기간|만료일)/;
+    const explicitDurRe = /(?:총\s*경\s*력|총\s*근\s*무|근\s*무\s*기\s*간|재\s*직\s*기\s*간|경\s*력\s*기\s*간|합\s*계)(?:\s*기\s*간)?\s*[:：|\(]?\s*(?:(\d{1,2})\s*년(?:\s*(\d{1,2})\s*개월)?|(\d{1,3})\s*개월)/g;
+    const now = new Date();
+    const curAbs = now.getFullYear() * 12 + (now.getMonth() + 1);
+    const certRangeRe = /(20\d{2}|19\d{2})\s*[.\-\/년]\s*(\d{1,2})(?:\s*[.\-\/월]\s*\d{1,2}\s*\.?\s*일?)?\s*(?:~|∼|〜|–|—|−|-|부터)\s*(?:(20\d{2}|19\d{2})\s*[.\-\/년]\s*(\d{1,2})(?:\s*[.\-\/월]\s*\d{1,2}\s*\.?\s*일?)?|(현\s*재|재\s*직\s*중|금\s*일|계\s*속))/g;
+
+    let explicitMaxMonths = 0;
+    const intervals = [];
+
+    for (let si = 0; si < matchedSlices.length; si += 1) {
+      const cleanLines = matchedSlices[si].split(/\r?\n/).filter(function (l) {
+        return l.trim() && !exclLineRe.test(l);
+      });
+      const cleanText = cleanLines.join('\n');
+
+      explicitDurRe.lastIndex = 0;
+      let dm;
+      while ((dm = explicitDurRe.exec(cleanText)) !== null) {
+        let mo = 0;
+        if (dm[1]) mo = parseInt(dm[1], 10) * 12 + (dm[2] ? parseInt(dm[2], 10) : 0);
+        else if (dm[3]) mo = parseInt(dm[3], 10);
+        if (mo > 0 && mo <= 600 && mo > explicitMaxMonths) explicitMaxMonths = mo;
+      }
+
+      certRangeRe.lastIndex = 0;
+      let rm;
+      while ((rm = certRangeRe.exec(cleanText)) !== null) {
+        const sy = parseInt(rm[1], 10);
+        const sm = parseInt(rm[2], 10);
+        if (sm < 1 || sm > 12) continue;
+        const startAbs = sy * 12 + sm;
+        let endAbs = -1;
+        if (rm[3] && rm[4]) {
+          const ey = parseInt(rm[3], 10);
+          const em = parseInt(rm[4], 10);
+          if (em < 1 || em > 12) continue;
+          endAbs = ey * 12 + em;
+        } else if (rm[5]) {
+          endAbs = curAbs;
+        }
+        if (endAbs >= startAbs && (endAbs - startAbs + 1) <= 600) {
+          intervals.push([startAbs, endAbs]);
+        }
+      }
+    }
+
+    if (explicitMaxMonths > 0) {
+      return { found: true, totalMonths: explicitMaxMonths, text: formatMonthsKo(explicitMaxMonths) };
+    }
+    if (intervals.length > 0) {
+      intervals.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+      const merged = [intervals[0].slice()];
+      for (let ii = 1; ii < intervals.length; ii += 1) {
+        const cur = intervals[ii];
+        const prev = merged[merged.length - 1];
+        if (cur[0] <= prev[1] + 1) {
+          if (cur[1] > prev[1]) prev[1] = cur[1];
+        } else {
+          merged.push(cur.slice());
+        }
+      }
+      const total = merged.reduce(function (sum, iv) { return sum + (iv[1] - iv[0] + 1); }, 0);
+      if (total > 0) {
+        return { found: true, totalMonths: total, text: formatMonthsKo(total) };
+      }
+    }
+    return { found: true, totalMonths: 0, text: '' };
   }
 
   function getDocPagesNormalized(doc) {
@@ -2189,12 +2319,15 @@
           }
         }
 
-        // Extra graduation certificate combo detection per page
-        if (ev.key === 'education' && localHits === 0) {
+        // Count every non-summary education certificate page (졸업증명서/학위증명서/학위수여증명서 등)
+        if (ev.key === 'education') {
+          let eduPageHits = 0;
           const docPages = getDocPagesNormalized(doc);
           docPages.forEach(function (pg) {
-            if (hasEducationEvidenceText(pg.text)) localHits += 1;
+            if (isSummaryOnlyPersonnelPage(pg.text)) return;
+            if (hasEducationEvidenceText(pg.text)) eduPageHits += 1;
           });
+          if (eduPageHits > localHits) localHits = eduPageHits;
         }
 
         if (fileHit || localHits > 0) {
@@ -2244,13 +2377,85 @@
           }
         }
 
+        // Page-level match across non-summary pages (supports spaced names & separated cert titles like 졸업증명서/학위증명서/학위수여증명서)
+        if (!hasForPerson && (ev.key === 'education' || ev.key === 'career' || ev.key === 'license' || ev.key === 'employment')) {
+          const isMultiPage = allPages.length > 1;
+          for (let pi = 0; pi < allPages.length && !hasForPerson; pi += 1) {
+            const pg = allPages[pi];
+            const pgText = pg.text || '';
+            if (!pgText) continue;
+            if (isMultiPage && isTocPage(pg.rawText || pgText)) continue;
+            if (isSummaryOnlyPersonnelPage(pgText)) continue;
+            if (!pageHasPersonName(pgText, person.name)) continue;
+
+            let kwFoundOnPage = false;
+            let kwHitStr = '';
+            if (ev.key === 'education') {
+              const eduHit = hasEducationEvidenceText(pgText);
+              if (eduHit) {
+                kwFoundOnPage = true;
+                kwHitStr = eduHit;
+              }
+            }
+            if (!kwFoundOnPage) {
+              for (let ki = 0; ki < ev.kw.length; ki += 1) {
+                const k = ev.kw[ki];
+                if (pgText.toLowerCase().indexOf(k.toLowerCase()) >= 0) {
+                  kwFoundOnPage = true;
+                  kwHitStr = k;
+                  break;
+                }
+                if (utilsRef && typeof utilsRef.toFlexKoreanRegex === 'function') {
+                  const rx = utilsRef.toFlexKoreanRegex(k);
+                  const rxm = rx && pgText.match(rx);
+                  if (rxm) {
+                    kwFoundOnPage = true;
+                    kwHitStr = rxm[0];
+                    break;
+                  }
+                }
+              }
+            }
+            if (!kwFoundOnPage) continue;
+
+            if (ev.key === 'employment' || ev.key === 'education') {
+              const othersOnPage = people.filter(function (op) {
+                return op.name !== person.name && pageHasPersonName(pgText, op.name);
+              });
+              if (ev.key === 'employment' || othersOnPage.length === 0) {
+                hasForPerson = true;
+                break;
+              }
+            }
+            const othersOnPage = people.filter(function (op) {
+              return op.name !== person.name && pageHasPersonName(pgText, op.name);
+            });
+            if (othersOnPage.length === 0) {
+              hasForPerson = true;
+            } else {
+              const normPg = normalizeSpacedNamesInText(pgText);
+              const myPos = normPg.indexOf(person.name);
+              const kwPos = normPg.toLowerCase().indexOf(kwHitStr.toLowerCase());
+              if (myPos >= 0 && kwPos >= 0) {
+                const between = myPos <= kwPos
+                  ? normPg.slice(myPos + person.name.length, kwPos)
+                  : normPg.slice(kwPos + kwHitStr.length, myPos);
+                const blocked = othersOnPage.some(function (op) { return between.indexOf(op.name) >= 0; });
+                if (!blocked) hasForPerson = true;
+              } else {
+                hasForPerson = true;
+              }
+            }
+          }
+        }
+
         if (!hasForPerson) {
           for (let bi = 0; bi < bodyTexts.length && !hasForPerson; bi += 1) {
-            const txt = bodyTexts[bi].body;
+            const txt = normalizeSpacedNamesInText(bodyTexts[bi].body);
             let nPos = txt.indexOf(person.name);
             while (nPos >= 0 && !hasForPerson) {
-              const nearStart = Math.max(0, nPos - 180);
-              const nearEnd = Math.min(txt.length, nPos + 350);
+              const nearStart = Math.max(0, nPos - 550);
+              const nearEnd = Math.min(txt.length, nPos + 650);
               const nearSlice = txt.slice(nearStart, nearEnd);
               const kwHit = ev.kw.find(function (k) {
                 if (nearSlice.toLowerCase().indexOf(k.toLowerCase()) >= 0) return true;
@@ -2347,12 +2552,47 @@
         .filter(function (ev) { return ev.required && !evidences[ev.key]; })
         .map(function (ev) { return ev.label; });
 
+      // 경력증명서 기간 vs 이력사항 경력기간 대조 (상이할 경우 부적합이 아닌 확인필요 warn!)
+      const certInfo = extractCareerCertPeriodForPerson(allPages, person.name, people, utilsRef);
+      const statedMonths = careerCheck.topStatedMonths != null
+        ? careerCheck.topStatedMonths
+        : (careerCheck.mergedMonths > 0 ? careerCheck.mergedMonths : null);
+      const statedText = careerCheck.topStatedMonths != null
+        ? (careerCheck.statedYears || formatMonthsKo(careerCheck.topStatedMonths))
+        : (careerCheck.mergedMonths > 0 ? (careerCheck.mergedYearsText || formatMonthsKo(careerCheck.mergedMonths)) : '');
+      let careerCertComparison = { status: 'none', certMonths: null, certText: '', statedMonths, statedText, message: '' };
+      if (hasResume && certInfo.found && certInfo.totalMonths > 0 && statedMonths != null) {
+        if (Math.abs(certInfo.totalMonths - statedMonths) >= 1) {
+          careerCertComparison = {
+            status: 'warn',
+            certMonths: certInfo.totalMonths,
+            certText: certInfo.text,
+            statedMonths,
+            statedText,
+            message: `경력증명서(${certInfo.text}) ≠ 기재 경력기간(${statedText})`
+          };
+        } else {
+          careerCertComparison = {
+            status: 'ok',
+            certMonths: certInfo.totalMonths,
+            certText: certInfo.text,
+            statedMonths,
+            statedText,
+            message: `경력증명서(${certInfo.text}) 일치`
+          };
+        }
+      }
+
       const shortcomings = [];
+      const softWarnings = [];
       rosterMismatches.forEach(function (rm) { shortcomings.push(rm); });
       missingEvidences.forEach(function (lbl) { shortcomings.push(`${lbl} 미확인`); });
       missingFields.forEach(function (mf) { shortcomings.push(mf); });
       if (hasResume && careerCheck.status === 'fail') shortcomings.push(careerCheck.issues[0]);
       else if (hasResume && careerCheck.status === 'warn' && careerCheck.issues.length) shortcomings.push(careerCheck.issues[0]);
+      if (careerCertComparison.status === 'warn') {
+        softWarnings.push(`경력증명서(${careerCertComparison.certText}) ≠ 경력기간(${careerCertComparison.statedText}) 확인필요`);
+      }
       projInfo.duplicates.forEach(function (dup) {
         shortcomings.push(`중복 용역: ${dup.title} (${dup.count}회)`);
       });
@@ -2366,7 +2606,9 @@
         missingFields,
         missingEvidences,
         shortcomings,
+        softWarnings,
         careerCheck,
+        careerCertComparison,
         projects: projInfo.projects,
         duplicateProjects: projInfo.duplicates
       };
@@ -2453,15 +2695,25 @@
     return null;
   }
 
+  function repairOcrDateTokens(text) {
+    return String(text || '').replace(/\b(20\d{2})\s*([.,\-\/])\s*([0-9lIOo]{1,2})\s*([.,\-\/])\s*([0-9lIOo]{1,2})\b/g, function (_, y, s1, m, s2, d) {
+      const fixNum = function (v) { return v.replace(/[lI]/g, '1').replace(/[Oo]/g, '0'); };
+      const sep1 = s1 === ',' ? '.' : s1;
+      const sep2 = s2 === ',' ? '.' : s2;
+      return y + sep1 + fixNum(m) + sep2 + fixNum(d);
+    });
+  }
+
   function normalizeSplitDateRanges(text, dateToken) {
     let s = String(text || '');
+    const optNote = '(?:\\s*\\([^)\\n]{1,10}\\))?';
     const sep = '(?:~|∼|〜|–|—|−|-|부터)';
-    // 1) "START ~\nEND"
-    s = s.replace(new RegExp('(' + dateToken + ')[ \\t]*' + sep + '[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?(' + dateToken + ')', 'g'), '$1 ~ $2');
-    // 2) "START\n~ END"
-    s = s.replace(new RegExp('(' + dateToken + ')[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?' + sep + '[ \\t]*(?:\\|[ \\t]*)?(' + dateToken + ')', 'g'), '$1 ~ $2');
-    // 3) "START\n~\nEND"
-    s = s.replace(new RegExp('(' + dateToken + ')[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?' + sep + '[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?(' + dateToken + ')', 'g'), '$1 ~ $2');
+    // 1) "START (금) ~\nEND"
+    s = s.replace(new RegExp('(' + dateToken + ')' + optNote + '[ \\t]*' + sep + '[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?(' + dateToken + ')', 'g'), '$1 ~ $2');
+    // 2) "START (금)\n~ END"
+    s = s.replace(new RegExp('(' + dateToken + ')' + optNote + '[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?' + sep + '[ \\t]*(?:\\|[ \\t]*)?(' + dateToken + ')', 'g'), '$1 ~ $2');
+    // 3) "START (금)\n~\nEND"
+    s = s.replace(new RegExp('(' + dateToken + ')' + optNote + '[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?' + sep + '[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?(' + dateToken + ')', 'g'), '$1 ~ $2');
     return s;
   }
 
@@ -2471,15 +2723,18 @@
     const entries = [];
     const seen = new Set();
     const dateToken = '(?:20\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*\\.?\\s*일?|\\s*\\.?\\s*월?)|[\'‘’]?\\d{2}\\s*[.\\-\\/]\\s*\\d{1,2}(?:\\s*[.\\-\\/]\\s*\\d{1,2}\\s*\\.?|\\s*\\.?))';
-    const normalized = normalizeSplitDateRanges(perfSlice, dateToken);
+    const optNote = '(?:\\s*\\([^)\\n]{1,10}\\))?';
+    const afterRangeFollowRe = /^\s*(?:\([^)\n]{1,10}\))?\s*(?:\|\s*)?(?:~|∼|〜|–|—|−|부터|-(?=\s*['‘’]?\d))/;
+    const repaired = repairOcrDateTokens(perfSlice);
+    const normalized = normalizeSplitDateRanges(repaired, dateToken);
     const lines = normalized.split(/\r?\n/);
-    const rangeRe = new RegExp('(' + dateToken + ')\\s*(?:\\|\\s*)?(?:(?:~|∼|〜|–|—|−|부터)\\s*(?:\\|\\s*)?(?:\\/\\s*)?|-(?=\\s*[\'‘’]?\\d)\\s*(?:\\|\\s*)?(?:\\/\\s*)?)(' + dateToken + ')', 'g');
+    const rangeRe = new RegExp('(' + dateToken + ')' + optNote + '\\s*(?:\\|\\s*)?(?:(?:~|∼|〜|–|—|−|부터)\\s*(?:\\|\\s*)?(?:\\/\\s*)?|-(?=\\s*[\'‘’]?\\d)\\s*(?:\\|\\s*)?(?:\\/\\s*)?)(' + dateToken + ')', 'g');
     const explicitEndRe = new RegExp('(?:이행\\s*완료\\s*일자?|용역\\s*완료\\s*일자?|사업\\s*완료\\s*일자?|납품\\s*완료\\s*일자?|준공\\s*년?월?일자?|완료\\s*일자?|종료\\s*일자?|납품\\s*일자?|사업\\s*종료)\\s*[:：|\\s]*(' + dateToken + ')', 'g');
     const bareEndLabelRe = /^\s*(?:\|?\s*)?(?:이행\s*완료\s*일자?|용역\s*완료\s*일자?|사업\s*완료\s*일자?|납품\s*완료\s*일자?|준공\s*년?월?일자?|완료\s*일자?|종료\s*일자?|납품\s*일자?|사업\s*종료)\s*[:：|]?\s*$/;
     const periodLabelRe = /(?:계약|용역\s*진행|사업\s*진행|진행|용역|이행|사업|수행|과업)\s*기간/;
     const barePeriodLabelRe = /^\s*(?:\|?\s*)?(?:계약|용역\s*진행|사업\s*진행|진행|용역|이행|사업|수행|과업)\s*기간\s*[:：|]?\s*$/;
-    const trailingRangeRe = new RegExp('(' + dateToken + ')\\s*(?:~|∼|〜|–|—|−|-|부터)\\s*$');
-    const unfinishedRangeOnLineRe = new RegExp('(' + dateToken + ')\\s*(?:~|∼|〜|–|—|−|-|부터)(?:\\s*(?:\\||$|[^\\d\\n]{0,20}))');
+    const trailingRangeRe = new RegExp('(' + dateToken + ')' + optNote + '\\s*(?:~|∼|〜|–|—|−|-|부터)\\s*$');
+    const unfinishedRangeOnLineRe = new RegExp('(' + dateToken + ')' + optNote + '\\s*(?:~|∼|〜|–|—|−|부터)');
     const leadingSepDateRe = new RegExp('^\\s*(?:\\|\\s*)?(?:~|∼|〜|–|—|−|-|부터)\\s*(?:\\|\\s*)?(' + dateToken + ')');
     const leadingDateRe = new RegExp('^\\s*(?:\\|\\s*)?(' + dateToken + ')');
     const inlineExcludedSingleRe = new RegExp('(?:계약\\s*(?:체결)?\\s*일자?|계약\\s*년월일|착수\\s*일자?|시작\\s*일자?|발급\\s*일자?|발행\\s*일자?|작성\\s*일자?)\\s*[:：|]?\\s*' + dateToken + '(?!\\s*(?:\\|\\s*)?(?:~|∼|〜|–|—|−|-|부터))', 'g');
@@ -2658,10 +2913,12 @@
         continue;
       }
 
-      // Priority 2: Explicit completion/end date label
+      // Priority 2: Explicit completion/end date label (ignore if followed by range separator — it's a start date!)
       explicitEndRe.lastIndex = 0;
       let em;
       while ((em = explicitEndRe.exec(line)) !== null) {
+        const afterEm = line.slice(em.index + em[0].length);
+        if (afterRangeFollowRe.test(afterEm)) continue;
         const endDt = parseFlexibleEndDate(em[1], utils);
         if (endDt) {
           pushEntry(endDt, line);
@@ -2717,9 +2974,18 @@
         }
       }
 
-      const fullMatches = line.match(singleFullRe);
-      if (fullMatches && fullMatches.length && !/계약일|착수일|시작일|발급일|발행일|작성일|증명함|공고일|기준일|제출마감/.test(line)) {
-        const lastDt = pickLatestDateObj(fullMatches);
+      const validSingleMatches = [];
+      if (!/계약일|착수일|시작일|발급일|발행일|작성일|증명함|공고일|기준일|제출마감/.test(line)) {
+        singleFullRe.lastIndex = 0;
+        let sm;
+        while ((sm = singleFullRe.exec(line)) !== null) {
+          const afterSm = line.slice(sm.index + sm[0].length);
+          if (afterRangeFollowRe.test(afterSm)) continue;
+          validSingleMatches.push(sm[0]);
+        }
+      }
+      if (validSingleMatches.length) {
+        const lastDt = pickLatestDateObj(validSingleMatches);
         if (lastDt) pushEntry(lastDt, line);
       }
     }
@@ -2746,7 +3012,7 @@
     for (let di = 0; di < (docs || []).length; di += 1) {
       const doc = docs[di];
       const pageList = (doc.pages && doc.pages.length)
-        ? doc.pages.map(function (p, idx) { return { pageNum: p.pageNum || (idx + 1), text: p.text || '' }; })
+        ? doc.pages.map(function (p, idx) { return { pageNum: p.pageNumber || p.pageNum || (idx + 1), text: p.text || '' }; })
         : String(doc.text || '').split(/(?=\[\d+쪽[^\]]*\])/).filter(Boolean).map(function (chunk, idx) {
             const pm = chunk.match(/^\[(\d+)쪽/);
             return { pageNum: pm ? parseInt(pm[1], 10) : (idx + 1), text: chunk };
@@ -2777,6 +3043,16 @@
           if (fallback.length) {
             const latest = fallback.reduce(function (a, b) { return a.dateObj.timestamp >= b.dateObj.timestamp ? a : b; });
             found = [latest];
+          }
+        }
+        // Single-project multi-phase certificate (not a multi-project table): keep ONLY the latest completion date on the page
+        if (found.length > 1) {
+          const projRangeLines = certBody.split(/\r?\n/).filter(function (ln) {
+            return /(?:용역|사업)/.test(ln) && /(?:~|∼|〜|–|—|−|부터)/.test(ln) && /\d{2}/.test(ln);
+          });
+          if (projRangeLines.length < 2) {
+            const latestEnd = found.reduce(function (a, b) { return a.dateObj.timestamp >= b.dateObj.timestamp ? a : b; });
+            found = [latestEnd];
           }
         }
         for (let fi = 0; fi < found.length; fi += 1) {
@@ -3431,6 +3707,11 @@
         }
 
         const certEndEntries = extractCertPageEndDates(docs, utils);
+        const hasCertPage = docs.some(function (d) {
+          return getDocPagesNormalized(d).some(function (pg) {
+            return /(?:용\s*역\s*(?:수\s*행|이\s*행|완\s*료)?\s*실\s*적\s*증\s*명\s*서|실\s*적\s*증\s*명\s*서|실\s*적\s*확\s*인\s*서)/.test(pg.text || '');
+          });
+        });
         const endEntries = [];
         const mergedSeen = new Set();
         const rawMerged = certEndEntries.concat(tableEndEntries);
@@ -3442,7 +3723,7 @@
           endEntries.push(e);
         }
 
-        if (perfIdx < 0 && certEndEntries.length === 0) {
+        if (perfIdx < 0 && certEndEntries.length === 0 && !hasCertPage) {
           status = scannedInfo.hasScanned ? 'warn' : 'fail';
           finding = '정량제안서에서 사업실적 표 및 실적증명서를 찾지 못해 실적 인정기간을 검증할 수 없습니다.';
           actionGuide = `${baseLabel}(${baseDate.iso})로부터 종료일 기준 ${recentYears}년 이내(${cutoffDate.iso} 이후 종료) 유사용역 수행실적표를 추가하세요.`;
@@ -3653,6 +3934,7 @@
         const partialEv = audit.evidenceSummary.filter(function (e) { return e.required && e.status === 'partial'; }).map(function (e) { return `${e.label}(${e.occurrenceCount}건/${audit.people.length}명)`; });
         const hasPlaceholders = audit.blankPlaceholders.length > 0;
         const careerErrorPeople = audit.perPersonMatrix.filter(function (pm) { return pm.careerCheck && pm.careerCheck.status === 'fail'; });
+        const careerCertDiffPeople = audit.perPersonMatrix.filter(function (pm) { return pm.careerCertComparison && pm.careerCertComparison.status === 'warn'; });
         const dupProjectPeople = audit.perPersonMatrix.filter(function (pm) { return pm.duplicateProjects && pm.duplicateProjects.length > 0; });
         const rosterErrorPeople = audit.perPersonMatrix.filter(function (pm) { return pm.rosterMismatches && pm.rosterMismatches.length > 0; });
 
@@ -3666,6 +3948,9 @@
         if (partialEv.length) parts.push(`증빙 수량 부족 의심: ${partialEv.join(', ')}`);
         if (careerErrorPeople.length) {
           parts.push(`경력기간 오류: ${careerErrorPeople.map(function (pm) { return `${pm.name}(${pm.careerCheck.issues[0]})`; }).join(', ')}`);
+        }
+        if (careerCertDiffPeople.length) {
+          parts.push(`경력증명서·경력기간 상이(확인필요): ${careerCertDiffPeople.map(function (pm) { return `${pm.name}(${pm.careerCertComparison.message})`; }).join(', ')}`);
         }
         if (dupProjectPeople.length) {
           parts.push(`중복 참여용역: ${dupProjectPeople.map(function (pm) { return `${pm.name}(${pm.duplicateProjects.map(function (d) { return d.title; }).join(', ')})`; }).join(', ')}`);
@@ -3739,6 +4024,13 @@
             ? careerErrorPeople.map(function (pm) { return `${pm.name}: ${pm.careerCheck.issues[0]}`; })
             : ['이상 없음']
         });
+        if (careerCertDiffPeople.length > 0) {
+          topicSummaries.push({
+            topic: '경력증명서·경력기간 대조',
+            status: 'warn',
+            items: careerCertDiffPeople.map(function (pm) { return `${pm.name}: ${pm.careerCertComparison.message} (확인필요)`; })
+          });
+        }
         topicSummaries.push({
           topic: '중복 참여용역',
           status: dupProjectPeople.length ? 'fail' : 'ok',
@@ -3755,16 +4047,18 @@
           const acts = [];
           if (missingEv.length) acts.push(`누락된 증빙(${missingEv.join(', ')})을 실제 본문/별첨으로 첨부하세요(목차 기재만으로는 불인정)`);
           if (careerErrorPeople.length) acts.push('경력기간 역전·비정상 날짜 오류를 수정하세요');
+          if (careerCertDiffPeople.length) acts.push('경력증명서 기간과 이력사항 경력기간이 상이한 인원은 타사·이전 경력 포함 여부를 육안 확인하세요');
           if (dupProjectPeople.length) acts.push('중복 기재된 참여용역을 정리하세요');
           actionGuide = acts.join(' · ');
         } else if (missingEv.length > 0 && scannedInfo.hasScanned) {
           status = 'warn';
           finding = parts.join(' · ') + ' (스캔 PDF 포함)';
           actionGuide = `스캔 페이지에 [${missingEv.join(', ')}]가 포함되어 있는지 OCR 실행 또는 스캔 뷰어로 확인하세요.`;
-        } else if (partialEv.length > 0 || missingContent.length > 0 || hasPlaceholders || audit.people.length === 0) {
+        } else if (careerCertDiffPeople.length > 0 || partialEv.length > 0 || missingContent.length > 0 || hasPlaceholders || audit.people.length === 0) {
           status = 'warn';
           finding = parts.join(' · ');
           const acts = [];
+          if (careerCertDiffPeople.length) acts.push('경력증명서 기간과 이력사항 경력기간이 상이한 인원은 타사·이전 경력 포함 여부를 육안 확인하세요');
           if (hasPlaceholders) acts.push(`공란/미정 표기(${audit.blankPlaceholders.join(', ')})를 실제 값으로 채우세요`);
           if (partialEv.length) acts.push(`인원 수 대비 부족한 증빙(${partialEv.join(', ')}) 누락 인원을 확인하세요`);
           if (missingContent.length) acts.push(`내용 누락 항목(${missingContent.join(', ')})을 보완하세요`);

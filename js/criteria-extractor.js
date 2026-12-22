@@ -1662,7 +1662,15 @@
       { title: '자격증 사본', kw: ['자격증', '기술사', '정보처리기사', '감리사', '자격확인서'], always: false },
       {
         title: '학력증명서 (졸업증명서)',
-        kw: ['졸업증명서', '졸업증명', '졸업장', '학력증명서', '학위수여증명서', '학위증명서', '학위기', '최종학력증명서', '졸업예정증명서', '졸업하였음을 증명', '학위를 수여', 'CERTIFICATE OF GRADUATION', 'DIPLOMA'],
+        kw: [
+          '졸업증명서', '졸업증명', '졸업장', '학력증명서', '학위수여증명서', '학위수여증명',
+          '학위증명서', '학위증명', '학위수여', '학위기', '최종학력증명서', '졸업예정증명서',
+          '수료증명서', '수료증명', '학위번호', '졸업번호', '졸업일자', '학위수여일',
+          '학사학위', '석사학위', '박사학위', '학위를 수여함', '학위를 수여',
+          '졸업하였음을 증명', '졸업함을 증명', '졸업하였음을', '수료하였음을 증명',
+          'CERTIFICATE OF GRADUATION', 'DEGREE CERTIFICATE', 'CERTIFICATE OF DEGREE',
+          'DIPLOMA', 'BACHELOR', 'MASTER'
+        ],
         always: false
       }
     ];
@@ -1717,7 +1725,15 @@
       {
         key: 'education',
         label: '학력증명서',
-        kw: ['졸업증명서', '졸업증명', '졸업장', '학력증명서', '학위수여증명서', '학위증명서', '학위기', '최종학력증명서', '졸업예정증명서', '졸업하였음을 증명', '학위를 수여', 'CERTIFICATE OF GRADUATION', 'DIPLOMA']
+        kw: [
+          '졸업증명서', '졸업증명', '졸업장', '학력증명서', '학위수여증명서', '학위수여증명',
+          '학위증명서', '학위증명', '학위수여', '학위기', '최종학력증명서', '졸업예정증명서',
+          '수료증명서', '수료증명', '학위번호', '졸업번호', '졸업일자', '학위수여일',
+          '학사학위', '석사학위', '박사학위', '학위를 수여함', '학위를 수여',
+          '졸업하였음을 증명', '졸업함을 증명', '졸업하였음을', '수료하였음을 증명',
+          'CERTIFICATE OF GRADUATION', 'DEGREE CERTIFICATE', 'CERTIFICATE OF DEGREE',
+          'DIPLOMA', 'BACHELOR', 'MASTER'
+        ]
       }
     ].map(function (ev) {
       const hit = findFirstKeyword(personnelSection, ev.kw) || findFirstKeyword(evalText, ev.kw) || findFirstKeyword(text, ev.kw);
