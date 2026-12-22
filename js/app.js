@@ -33,7 +33,8 @@
     },
     ocr: {
       running: false,
-      cancelRequested: false
+      cancelRequested: false,
+      queue: []
     },
     viewer: {
       docId: '',
@@ -1184,14 +1185,17 @@
   async function runOcrBatch(role, targetDocs, forceAll) {
     if (!targetDocs || !targetDocs.length) return;
     if (state.ocr.running) {
-      showToast('이미 다른 문서의 OCR 작업이 진행 중입니다. 잠시 후 다시 시도하세요.');
+      state.ocr.queue.push({ role, targetDocs: targetDocs.slice(), forceAll: !!forceAll });
+      showToast(`진행 중인 OCR 작업이 끝나면 대기 중인 문서 ${targetDocs.length}개를 자동으로 이어서 처리합니다.`);
       return;
     }
 
     state.ocr.running = true;
     state.ocr.cancelRequested = false;
     let totalProcessed = 0;
+    let totalFailedPages = 0;
     let wasCancelled = false;
+    let fatalInitError = '';
 
     try {
       for (let i = 0; i < targetDocs.length; i += 1) {
@@ -1200,37 +1204,65 @@
           break;
         }
         const doc = targetDocs[i];
-        const res = await Parsers.runOcrOnPdfDoc(doc, {
-          forceAll: !!forceAll,
-          lang: 'kor+eng',
-          shouldCancel: function () { return state.ocr.cancelRequested; },
-          onProgress: function (info) {
-            const pct = ((i + info.progress) / targetDocs.length) * 100;
-            const msg = `로컬 OCR (${i + 1}/${targetDocs.length}) · ${info.fileName} — ${info.pageNumber}쪽 (${info.pageIndex}/${info.totalTargetPages}) · ${info.stage}`;
-            setOcrProgress(true, msg, pct);
+        try {
+          const res = await Parsers.runOcrOnPdfDoc(doc, {
+            forceAll: !!forceAll,
+            lang: 'kor+eng',
+            shouldCancel: function () { return state.ocr.cancelRequested; },
+            onProgress: function (info) {
+              const pct = ((i + info.progress) / targetDocs.length) * 100;
+              const msg = `로컬 OCR (${i + 1}/${targetDocs.length}) · ${info.fileName} — ${info.pageNumber}쪽 (${info.pageIndex}/${info.totalTargetPages}) · ${info.stage}`;
+              setOcrProgress(true, msg, pct);
+            }
+          });
+          totalProcessed += res.processed || 0;
+          if (Array.isArray(res.failedPages) && res.failedPages.length) {
+            totalFailedPages += res.failedPages.length;
           }
-        });
-        totalProcessed += res.processed;
-        if (res.cancelled) {
-          wasCancelled = true;
-          break;
+          if (res.cancelled) {
+            wasCancelled = true;
+            break;
+          }
+        } catch (docErr) {
+          const msg = (docErr && docErr.message) ? docErr.message : String(docErr);
+          if (!fatalInitError) fatalInitError = msg;
+          if (/초기화|라이브러리|불러오지/.test(msg)) {
+            break;
+          }
+          totalFailedPages += Math.max(1, (doc.scannedPages && doc.scannedPages.length) || 1);
         }
       }
-      renderAllFileLists();
-      if (role === 'notice' || role === 'rfp') {
-        rebuildCriteria(role);
+
+      if (totalProcessed > 0) {
+        renderAllFileLists();
+        if (role === 'notice' || role === 'rfp') {
+          rebuildCriteria(role);
+        }
+        runReview(true);
+        renderViewer();
+      } else {
+        renderAllFileLists();
       }
-      runReview(true);
-      renderViewer();
-      showToast(wasCancelled
-        ? `OCR이 중지되었습니다. (${totalProcessed}쪽까지 반영 완료)`
-        : `로컬 OCR 완료! 총 ${totalProcessed}쪽의 텍스트를 반영해 재검토했습니다.`);
-    } catch (err) {
-      alert('로컬 OCR 실행 중 오류가 발생했습니다:\n' + (err.message || err));
+
+      if (wasCancelled) {
+        showToast(`OCR이 중지되었습니다. (${totalProcessed}쪽까지 반영 완료)`);
+      } else if (totalFailedPages > 0 && totalProcessed > 0) {
+        showToast(`로컬 OCR 완료 (${totalProcessed}쪽 반영, ${totalFailedPages}쪽 오류로 건너뜀 — PDF 화면에서 확인 가능)`);
+      } else if (totalProcessed === 0 && fatalInitError) {
+        alert('로컬 OCR 엔진을 시작하지 못했습니다:\n' + fatalInitError + '\n\n인터넷 연결(CDN) 상태를 확인하거나 새로고침 후 다시 시도해 주세요.');
+      } else {
+        showToast(`로컬 OCR 완료! 총 ${totalProcessed}쪽의 텍스트를 반영해 재검토했습니다.`);
+      }
     } finally {
       state.ocr.running = false;
       state.ocr.cancelRequested = false;
       setOcrProgress(false);
+      if (state.ocr.queue.length > 0) {
+        const nextJob = state.ocr.queue.shift();
+        setTimeout(function () {
+          runOcrBatch(nextJob.role, nextJob.targetDocs, nextJob.forceAll);
+        }, 0);
+      }
     }
   }
 
@@ -1321,6 +1353,7 @@
   function resetAll() {
     if (!confirm('업로드한 모든 문서, 기준, 검토 결과를 초기화할까요?')) return;
     state.ocr.cancelRequested = true;
+    state.ocr.queue = [];
     state.docs = { notice: [], rfp: [], other: [], quant: [] };
     state.noticeCriteria = null;
     state.rfpCriteria = null;
@@ -1578,7 +1611,7 @@
       }
     });
 
-    // 메모 및 메타데이터 입력 (메타데이터는 즉시 state 반영 + 220ms 디바운스 재검토)
+    // 메모 및 메타데이터 입력 (메타데이터는 즉시 state 반영 + 320ms 디바운스 재검토)
     document.body.addEventListener('input', function (e) {
       const t = e.target;
       if (t.matches('[data-meta-key]') && state.noticeCriteria) {
@@ -1587,7 +1620,7 @@
         metaInputTimer = setTimeout(function () {
           metaInputTimer = null;
           runReview(true);
-        }, 220);
+        }, 320);
         return;
       }
       if (t.matches('[data-rfp-meta-key]') && state.rfpCriteria) {
@@ -1596,7 +1629,7 @@
         metaInputTimer = setTimeout(function () {
           metaInputTimer = null;
           runReview(true);
-        }, 220);
+        }, 320);
         return;
       }
       if (t.matches('[data-ov-memo]')) {

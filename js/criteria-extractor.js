@@ -105,16 +105,23 @@
     return text.slice(lineStart, lineEnd >= 0 ? lineEnd : text.length).trim();
   }
 
+  const flexKoreanRegexCache = new Map();
+
   function toFlexKoreanRegex(term) {
     const clean = String(term || '').trim();
     if (!clean) return null;
+    const key = clean.replace(/\s+/g, '');
+    if (!key) return null;
+    const cached = flexKoreanRegexCache.get(key);
+    if (cached) return cached;
     // Escape regex metacharacters and allow flexible whitespace between Korean chars
-    const chars = Array.from(clean.replace(/\s+/g, ''));
-    if (!chars.length) return null;
+    const chars = Array.from(key);
     const parts = chars.map(function (ch) {
       return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     });
-    return new RegExp(parts.join('\\s*'), 'i');
+    const re = new RegExp(parts.join('\\s*'), 'i');
+    if (flexKoreanRegexCache.size < 4000) flexKoreanRegexCache.set(key, re);
+    return re;
   }
 
   function findFirstKeyword(text, keywords) {

@@ -850,12 +850,22 @@
     return { found: true, totalMonths: 0, text: '' };
   }
 
+  const docPagesNormCache = new WeakMap();
+
   function getDocPagesNormalized(doc) {
     if (!doc) return [];
     const rawPages = Array.isArray(doc.pages) && doc.pages.length
       ? doc.pages
       : [{ pageNumber: 1, text: doc.text || '', hasEmbeddedImage: false }];
-    return rawPages.map(function (pg) {
+    const firstLen = rawPages[0] && rawPages[0].text ? rawPages[0].text.length : 0;
+    const lastPage = rawPages[rawPages.length - 1];
+    const lastLen = lastPage && lastPage.text ? lastPage.text.length : 0;
+    const sig = `${(doc.text || '').length}|${rawPages.length}|${doc.ocrApplied ? 1 : 0}|${(doc.ocrPages && doc.ocrPages.length) || 0}|${firstLen}|${lastLen}`;
+    const cached = docPagesNormCache.get(doc);
+    if (cached && cached.sig === sig) {
+      return cached.pages;
+    }
+    const pages = rawPages.map(function (pg) {
       return {
         doc,
         fileName: doc.fileName || '',
@@ -869,6 +879,8 @@
         tables: Array.isArray(pg.tables) ? pg.tables : null
       };
     });
+    docPagesNormCache.set(doc, { sig, pages });
+    return pages;
   }
 
   function extractPersonResumeBlocks(combinedBody, people) {
@@ -2315,15 +2327,17 @@
       const allPagesForNames = [];
       (docs || []).forEach(function (d) {
         const pgs = getDocPagesNormalized(d);
-        pgs.forEach(function (pg) { pg._isMultiPage = pgs.length > 1; allPagesForNames.push(pg); });
+        const isMulti = pgs.length > 1;
+        pgs.forEach(function (pg) { allPagesForNames.push({ pg, isMultiPage: isMulti }); });
       });
 
       const nameInlineLabelRe = /(?:성\s*명|이\s*름)\s*[:：\|\t]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|팀장|수석|책임|선임|주임)/g;
       const nameOnlyHeaderRe = /^\s*(?:성\s*명|이\s*름)\s*[:：\|]?\s*$/;
       let m;
 
-      allPagesForNames.forEach(function (pg) {
-        if (!pg.text || (pg._isMultiPage && isTocPage(pg.rawText)) || skipNameCertPageRe.test(pg.text.slice(0, 240))) return;
+      allPagesForNames.forEach(function (entry) {
+        const pg = entry.pg;
+        if (!pg.text || (entry.isMultiPage && isTocPage(pg.rawText)) || skipNameCertPageRe.test(pg.text.slice(0, 240))) return;
         const pageNorm = normalizeSpacedNamesInText(pg.text);
 
         nameInlineLabelRe.lastIndex = 0;
@@ -2507,13 +2521,54 @@
     // 4. Per-person resume block, missing fields, career period check, duplicate project check & proximity evidence matrix
     const resumeBlocks = extractPersonResumeBlocks(combinedBody, people);
 
+    // Pre-compute normalized full-doc bodies, non-summary pages, and compiled evidence keywords ONCE
+    const normalizedBodies = bodyTexts.map(function (bt) {
+      return normalizeSpacedNamesInText(bt.body);
+    });
+    const isMultiPageAll = allPages.length > 1;
+    const preparedPages = [];
+    for (let pi = 0; pi < allPages.length; pi += 1) {
+      const pg = allPages[pi];
+      const pgText = pg.text || '';
+      if (!pgText) continue;
+      if (isMultiPageAll && isTocPage(pg.rawText || pgText)) continue;
+      if (isSummaryOnlyPersonnelPage(pgText)) continue;
+      const matchedNames = [];
+      for (let ni = 0; ni < people.length; ni += 1) {
+        if (pageHasPersonName(pgText, people[ni].name)) {
+          matchedNames.push(people[ni].name);
+        }
+      }
+      if (!matchedNames.length) continue;
+      preparedPages.push({
+        pgText,
+        lowerText: pgText.toLowerCase(),
+        normText: null,
+        matchedNames,
+        nameSet: new Set(matchedNames),
+        eduHit: undefined
+      });
+    }
+    const evKwPrepared = {};
+    evidenceSummary.forEach(function (ev) {
+      evKwPrepared[ev.key] = ev.kw.map(function (k) {
+        const lower = String(k || '').toLowerCase();
+        const flexRe = (utilsRef && typeof utilsRef.toFlexKoreanRegex === 'function')
+          ? utilsRef.toFlexKoreanRegex(k)
+          : null;
+        return { raw: k, lower, noSpace: lower.replace(/\s+/g, ''), flexRe };
+      });
+    });
+
     const perPersonMatrix = people.map(function (person) {
       const evidences = {};
       evidenceSummary.forEach(function (ev) {
+        const kwList = evKwPrepared[ev.key] || [];
         let hasForPerson = bodyTexts.some(function (bt) {
           const fn = (bt.doc.fileName || '');
           if (fn.indexOf(person.name) < 0) return false;
-          return ev.kw.some(function (k) { return fn.replace(/\s+/g, '').indexOf(k.replace(/\s+/g, '')) >= 0; });
+          const fnNoSpace = fn.replace(/\s+/g, '').toLowerCase();
+          return kwList.some(function (k) { return k.noSpace && fnNoSpace.indexOf(k.noSpace) >= 0; });
         });
 
         // For employment bundle (재직증명서 + 4대보험 가입자명부), check across bundle pages & insurance roster!
@@ -2525,37 +2580,33 @@
           }
         }
 
-        // Page-level match across non-summary pages (supports spaced names & separated cert titles like 졸업증명서/학위증명서/학위수여증명서)
+        // Page-level match across pre-filtered non-summary pages containing this person
         if (!hasForPerson && (ev.key === 'education' || ev.key === 'career' || ev.key === 'license' || ev.key === 'employment')) {
-          const isMultiPage = allPages.length > 1;
-          for (let pi = 0; pi < allPages.length && !hasForPerson; pi += 1) {
-            const pg = allPages[pi];
-            const pgText = pg.text || '';
-            if (!pgText) continue;
-            if (isMultiPage && isTocPage(pg.rawText || pgText)) continue;
-            if (isSummaryOnlyPersonnelPage(pgText)) continue;
-            if (!pageHasPersonName(pgText, person.name)) continue;
+          for (let pi = 0; pi < preparedPages.length && !hasForPerson; pi += 1) {
+            const pp = preparedPages[pi];
+            if (!pp.nameSet.has(person.name)) continue;
 
             let kwFoundOnPage = false;
             let kwHitStr = '';
             if (ev.key === 'education') {
-              const eduHit = hasEducationEvidenceText(pgText);
-              if (eduHit) {
+              if (pp.eduHit === undefined) {
+                pp.eduHit = hasEducationEvidenceText(pp.pgText);
+              }
+              if (pp.eduHit) {
                 kwFoundOnPage = true;
-                kwHitStr = eduHit;
+                kwHitStr = pp.eduHit;
               }
             }
             if (!kwFoundOnPage) {
-              for (let ki = 0; ki < ev.kw.length; ki += 1) {
-                const k = ev.kw[ki];
-                if (pgText.toLowerCase().indexOf(k.toLowerCase()) >= 0) {
+              for (let ki = 0; ki < kwList.length; ki += 1) {
+                const kwObj = kwList[ki];
+                if (pp.lowerText.indexOf(kwObj.lower) >= 0) {
                   kwFoundOnPage = true;
-                  kwHitStr = k;
+                  kwHitStr = kwObj.raw;
                   break;
                 }
-                if (utilsRef && typeof utilsRef.toFlexKoreanRegex === 'function') {
-                  const rx = utilsRef.toFlexKoreanRegex(k);
-                  const rxm = rx && pgText.match(rx);
+                if (kwObj.flexRe) {
+                  const rxm = pp.pgText.match(kwObj.flexRe);
                   if (rxm) {
                     kwFoundOnPage = true;
                     kwHitStr = rxm[0];
@@ -2567,28 +2618,27 @@
             if (!kwFoundOnPage) continue;
 
             if (ev.key === 'employment' || ev.key === 'education') {
-              const othersOnPage = people.filter(function (op) {
-                return op.name !== person.name && pageHasPersonName(pgText, op.name);
-              });
-              if (ev.key === 'employment' || othersOnPage.length === 0) {
+              if (ev.key === 'employment' || pp.matchedNames.length === 1) {
                 hasForPerson = true;
                 break;
               }
             }
-            const othersOnPage = people.filter(function (op) {
-              return op.name !== person.name && pageHasPersonName(pgText, op.name);
-            });
-            if (othersOnPage.length === 0) {
+            if (pp.matchedNames.length === 1) {
               hasForPerson = true;
             } else {
-              const normPg = normalizeSpacedNamesInText(pgText);
+              if (pp.normText === null) {
+                pp.normText = normalizeSpacedNamesInText(pp.pgText);
+              }
+              const normPg = pp.normText;
               const myPos = normPg.indexOf(person.name);
               const kwPos = normPg.toLowerCase().indexOf(kwHitStr.toLowerCase());
               if (myPos >= 0 && kwPos >= 0) {
                 const between = myPos <= kwPos
                   ? normPg.slice(myPos + person.name.length, kwPos)
                   : normPg.slice(kwPos + kwHitStr.length, myPos);
-                const blocked = othersOnPage.some(function (op) { return between.indexOf(op.name) >= 0; });
+                const blocked = pp.matchedNames.some(function (opName) {
+                  return opName !== person.name && between.indexOf(opName) >= 0;
+                });
                 if (!blocked) hasForPerson = true;
               } else {
                 hasForPerson = true;
@@ -2598,31 +2648,29 @@
         }
 
         if (!hasForPerson) {
-          for (let bi = 0; bi < bodyTexts.length && !hasForPerson; bi += 1) {
-            const txt = normalizeSpacedNamesInText(bodyTexts[bi].body);
+          for (let bi = 0; bi < normalizedBodies.length && !hasForPerson; bi += 1) {
+            const txt = normalizedBodies[bi];
             let nPos = txt.indexOf(person.name);
             while (nPos >= 0 && !hasForPerson) {
               const nearStart = Math.max(0, nPos - 550);
               const nearEnd = Math.min(txt.length, nPos + 650);
               const nearSlice = txt.slice(nearStart, nearEnd);
-              const kwHit = ev.kw.find(function (k) {
-                if (nearSlice.toLowerCase().indexOf(k.toLowerCase()) >= 0) return true;
-                if (utilsRef && typeof utilsRef.toFlexKoreanRegex === 'function') {
-                  const rx = utilsRef.toFlexKoreanRegex(k);
-                  return !!(rx && rx.test(nearSlice));
-                }
+              const nearLower = nearSlice.toLowerCase();
+              const kwHitObj = kwList.find(function (kwObj) {
+                if (nearLower.indexOf(kwObj.lower) >= 0) return true;
+                if (kwObj.flexRe && kwObj.flexRe.test(nearSlice)) return true;
                 return false;
               });
-              if (kwHit) {
-                let kwLocalIdx = nearSlice.toLowerCase().indexOf(kwHit.toLowerCase());
-                if (kwLocalIdx < 0 && utilsRef && typeof utilsRef.toFlexKoreanRegex === 'function') {
-                  const rxm = nearSlice.match(utilsRef.toFlexKoreanRegex(kwHit));
+              if (kwHitObj) {
+                let kwLocalIdx = nearLower.indexOf(kwHitObj.lower);
+                if (kwLocalIdx < 0 && kwHitObj.flexRe) {
+                  const rxm = nearSlice.match(kwHitObj.flexRe);
                   kwLocalIdx = rxm ? rxm.index : 0;
                 }
                 const myLocalIdx = nPos - nearStart;
                 const between = myLocalIdx <= kwLocalIdx
                   ? nearSlice.slice(myLocalIdx + person.name.length, kwLocalIdx)
-                  : nearSlice.slice(kwLocalIdx + kwHit.length, myLocalIdx);
+                  : nearSlice.slice(kwLocalIdx + kwHitObj.raw.length, myLocalIdx);
                 const otherPersonBetween = people.some(function (op) {
                   return op.name !== person.name && between.indexOf(op.name) >= 0;
                 });

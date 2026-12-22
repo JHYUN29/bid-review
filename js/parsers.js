@@ -1069,89 +1069,95 @@
 
     for (let p = 1; p <= pdfDoc.numPages; p += 1) {
       const page = await pdfDoc.getPage(p);
-      const viewport = page.getViewport({ scale: 1.0 });
-      const pageHeight = viewport.height || 0;
-      const textContent = await page.getTextContent({ normalizeWhitespace: true });
-      const pdfItems = extractPositionedPdfItems(textContent.items);
-      let pageText = normalizeText(reconstructLinesFromPdfItems(textContent.items));
-      let charCount = getCharCount(pageText);
-      let pageTables = null;
+      try {
+        const viewport = page.getViewport({ scale: 1.0 });
+        const pageHeight = viewport.height || 0;
+        const textContent = await page.getTextContent({ normalizeWhitespace: true });
+        const pdfItems = extractPositionedPdfItems(textContent.items);
+        let pageText = normalizeText(reconstructLinesFromPdfItems(textContent.items));
+        let charCount = getCharCount(pageText);
+        let pageTables = null;
 
-      // Fetch operator list once for both embedded image detection and vector table border extraction
-      let hasEmbeddedImage = false;
-      let opList = null;
-      if (typeof page.getOperatorList === 'function') {
-        try {
-          opList = await page.getOperatorList();
-          const fnArr = (opList && opList.fnArray) || [];
-          if (imageOpCodes.size > 0) {
-            for (let oi = 0; oi < fnArr.length; oi += 1) {
-              if (imageOpCodes.has(fnArr[oi])) {
-                hasEmbeddedImage = true;
-                break;
+        // Fetch operator list once for both embedded image detection and vector table border extraction
+        let hasEmbeddedImage = false;
+        let opList = null;
+        if (typeof page.getOperatorList === 'function') {
+          try {
+            opList = await page.getOperatorList();
+            const fnArr = (opList && opList.fnArray) || [];
+            if (imageOpCodes.size > 0) {
+              for (let oi = 0; oi < fnArr.length; oi += 1) {
+                if (imageOpCodes.has(fnArr[oi])) {
+                  hasEmbeddedImage = true;
+                  break;
+                }
               }
             }
+          } catch (opErr) {
+            // ignore operator list errors gracefully
           }
-        } catch (opErr) {
-          // ignore operator list errors gracefully
         }
-      }
 
-      if (opList && pageHeight > 0 && pdfItems.length > 0 && charCount >= 25) {
-        try {
-          const segs = extractPdfVectorSegments(opList, pageHeight, ops);
-          const rawTables = buildTableGridsFromSegments(segs.hSegs, segs.vSegs, {
-            yTol: 2.5,
-            xTol: 2.5,
-            gapTol: 4,
-            endTol: 5,
-            minTableW: 80,
-            minTableH: 25,
-            minCellSize: 7
-          });
-          if (rawTables.length > 0) {
-            const itemsTopDown = pdfItems.map(function (it) {
-              const yTop = pageHeight - it.y - it.h;
-              return {
-                str: it.str,
-                x: it.x,
-                yTop,
-                w: it.w,
-                h: it.h,
-                cx: it.x + it.w / 2,
-                cy: yTop + it.h / 2
-              };
+        if (opList && pageHeight > 0 && pdfItems.length > 0 && charCount >= 25) {
+          try {
+            const segs = extractPdfVectorSegments(opList, pageHeight, ops);
+            const rawTables = buildTableGridsFromSegments(segs.hSegs, segs.vSegs, {
+              yTol: 2.5,
+              xTol: 2.5,
+              gapTol: 4,
+              endTol: 5,
+              minTableW: 80,
+              minTableH: 25,
+              minCellSize: 7
             });
-            const reconstructed = reconstructPageWithTables(itemsTopDown, rawTables, { pad: 2 });
-            if (reconstructed.tables.length > 0 && getCharCount(reconstructed.text) >= charCount * 0.75) {
-              pageText = reconstructed.text;
-              charCount = getCharCount(pageText);
-              pageTables = reconstructed.tables;
+            if (rawTables.length > 0) {
+              const itemsTopDown = pdfItems.map(function (it) {
+                const yTop = pageHeight - it.y - it.h;
+                return {
+                  str: it.str,
+                  x: it.x,
+                  yTop,
+                  w: it.w,
+                  h: it.h,
+                  cx: it.x + it.w / 2,
+                  cy: yTop + it.h / 2
+                };
+              });
+              const reconstructed = reconstructPageWithTables(itemsTopDown, rawTables, { pad: 2 });
+              if (reconstructed.tables.length > 0 && getCharCount(reconstructed.text) >= charCount * 0.75) {
+                pageText = reconstructed.text;
+                charCount = getCharCount(pageText);
+                pageTables = reconstructed.tables;
+              }
             }
+          } catch (tblErr) {
+            // Fall back gracefully to baseline-reconstructed text
           }
-        } catch (tblErr) {
-          // Fall back gracefully to baseline-reconstructed text
+        }
+
+        const isScanned = charCount < 25;
+        const isKeyVisualPage = /(?:조\s*직\s*도|사\s*업\s*수\s*행\s*조\s*직|참\s*여\s*인\s*력\s*총\s*괄|투\s*입\s*인\s*력\s*총\s*괄|신\s*분\s*증|신\s*용\s*평\s*가\s*등\s*급|핵\s*심\s*투\s*입\s*인\s*력|유\s*사\s*사\s*업\s*수\s*행\s*실\s*적|실\s*적\s*증\s*명\s*서|졸\s*업\s*증\s*명\s*서|학\s*위\s*(?:수\s*여\s*)?증\s*명\s*서|재\s*직\s*증\s*명\s*서)/.test(pageText);
+        const isHybridImage = !isScanned && hasEmbeddedImage && (charCount < 220 || isKeyVisualPage);
+        if (isScanned || isHybridImage) scannedPages.push(p);
+        if (isHybridImage) hybridPages.push(p);
+
+        pages.push({
+          pageNumber: p,
+          text: pageText,
+          charCount,
+          hasEmbeddedImage,
+          isScanned,
+          isHybridImage,
+          ocrApplied: false,
+          pdfItems: charCount >= 25 ? pdfItems : [],
+          tables: pageTables
+        });
+        fullParts.push(pageText ? `[${p}쪽]\n${pageText}` : `[${p}쪽] (텍스트 미감지 - 스캔 이미지 가능)`);
+      } finally {
+        if (page && typeof page.cleanup === 'function') {
+          try { page.cleanup(); } catch (e) {}
         }
       }
-
-      const isScanned = charCount < 25;
-      const isKeyVisualPage = /(?:조\s*직\s*도|사\s*업\s*수\s*행\s*조\s*직|참\s*여\s*인\s*력\s*총\s*괄|투\s*입\s*인\s*력\s*총\s*괄|신\s*분\s*증|신\s*용\s*평\s*가\s*등\s*급)/.test(pageText);
-      const isHybridImage = !isScanned && hasEmbeddedImage && (charCount < 650 || isKeyVisualPage);
-      if (isScanned || isHybridImage) scannedPages.push(p);
-      if (isHybridImage) hybridPages.push(p);
-
-      pages.push({
-        pageNumber: p,
-        text: pageText,
-        charCount,
-        hasEmbeddedImage,
-        isScanned,
-        isHybridImage,
-        ocrApplied: false,
-        pdfItems: charCount >= 25 ? pdfItems : [],
-        tables: pageTables
-      });
-      fullParts.push(pageText ? `[${p}쪽]\n${pageText}` : `[${p}쪽] (텍스트 미감지 - 스캔 이미지 가능)`);
     }
 
     const hasScannedContent = scannedPages.length > 0;
@@ -1642,32 +1648,44 @@
   async function renderPdfPageToCanvas(pdfDoc, pageNumber, canvas, scale) {
     if (!pdfDoc || !canvas) return null;
     const page = await pdfDoc.getPage(pageNumber);
-    const viewport = page.getViewport({ scale: scale || 1.4 });
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    const ctx = canvas.getContext('2d');
-    await page.render({ canvasContext: ctx, viewport }).promise;
-    return { width: viewport.width, height: viewport.height };
+    try {
+      const viewport = page.getViewport({ scale: scale || 1.4 });
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext('2d');
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      return { width: viewport.width, height: viewport.height };
+    } finally {
+      if (page && typeof page.cleanup === 'function') {
+        try { page.cleanup(); } catch (e) {}
+      }
+    }
   }
 
   async function renderPdfPageForOcr(pdfDoc, pageNumber, maxDim) {
     const page = await pdfDoc.getPage(pageNumber);
-    const baseViewport = page.getViewport({ scale: 1.0 });
-    const limit = maxDim || 2200;
-    let scale = 2.0;
-    const maxSide = Math.max(baseViewport.width * scale, baseViewport.height * scale);
-    if (maxSide > limit && maxSide > 0) {
-      scale = (scale * limit) / maxSide;
+    try {
+      const baseViewport = page.getViewport({ scale: 1.0 });
+      const limit = maxDim || 1600;
+      let scale = 1.8;
+      const maxSide = Math.max(baseViewport.width * scale, baseViewport.height * scale);
+      if (maxSide > limit && maxSide > 0) {
+        scale = (scale * limit) / maxSide;
+      }
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      return canvas;
+    } finally {
+      if (page && typeof page.cleanup === 'function') {
+        try { page.cleanup(); } catch (e) {}
+      }
     }
-    const viewport = page.getViewport({ scale });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(viewport.width));
-    canvas.height = Math.max(1, Math.round(viewport.height));
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport }).promise;
-    return canvas;
   }
 
   function mapTesseractStage(status) {
@@ -1718,6 +1736,81 @@
     doc.warnings = warnings;
   }
 
+  async function terminateWorkerSafe(worker) {
+    if (!worker || typeof worker.terminate !== 'function') return;
+    try {
+      await worker.terminate();
+    } catch (e) {
+      // ignore errors from already-crashed or terminated workers
+    }
+  }
+
+  function yieldToMain() {
+    return new Promise(function (resolve) {
+      setTimeout(resolve, 0);
+    });
+  }
+
+  async function createResilientOcrWorker(lang, logger, onError) {
+    const desiredLang = lang || 'kor+eng';
+    const baseOpts = { logger: logger };
+    if (typeof onError === 'function') {
+      baseOpts.errorHandler = onError;
+    }
+
+    let lastErr = null;
+    // Attempt 1: default options (uses cache if healthy)
+    try {
+      return await global.Tesseract.createWorker(desiredLang, 1, baseOpts);
+    } catch (err1) {
+      lastErr = err1;
+    }
+
+    // Attempt 2: bypass potentially corrupted IndexedDB traineddata cache
+    try {
+      return await global.Tesseract.createWorker(desiredLang, 1, Object.assign({}, baseOpts, { cacheMethod: 'none' }));
+    } catch (err2) {
+      lastErr = err2;
+    }
+
+    // Attempt 3: fallback to 'kor' alone (half memory footprint)
+    if (desiredLang !== 'kor') {
+      try {
+        return await global.Tesseract.createWorker('kor', 1, Object.assign({}, baseOpts, { cacheMethod: 'none' }));
+      } catch (err3) {
+        lastErr = err3;
+      }
+    }
+
+    throw lastErr || new Error('Tesseract OCR 워커를 생성하지 못했습니다.');
+  }
+
+  function applyOcrResultToPage(pageObj, ocrText, ocrTables, ocrPdfItems, forceAll) {
+    const ocrChars = getCharCount(ocrText);
+    const existingText = pageObj.text || '';
+    const wasHybrid = !!pageObj.isHybridImage;
+
+    if (wasHybrid && existingText && ocrChars > 0) {
+      // Non-destructive merge: keep typed PDF header/title AND append OCR text from embedded scan image!
+      pageObj.text = normalizeText(`${existingText}\n[OCR 추출]\n${ocrText}`);
+      pageObj.charCount = getCharCount(pageObj.text);
+    } else if (ocrChars > 0 || forceAll) {
+      pageObj.text = ocrText || existingText;
+      pageObj.charCount = getCharCount(pageObj.text);
+    }
+    if (ocrTables && ocrTables.length) {
+      pageObj.tables = Array.isArray(pageObj.tables) && pageObj.tables.length
+        ? pageObj.tables.concat(ocrTables)
+        : ocrTables;
+    }
+    if ((!Array.isArray(pageObj.pdfItems) || !pageObj.pdfItems.length) && ocrPdfItems && ocrPdfItems.length) {
+      pageObj.pdfItems = ocrPdfItems;
+    }
+    pageObj.ocrApplied = true;
+    pageObj.isHybridImage = false;
+    pageObj.isScanned = pageObj.charCount < 15;
+  }
+
   async function runOcrOnPdfDoc(doc, options) {
     const opts = options || {};
     if (!doc || !doc.pdfDoc) {
@@ -1732,30 +1825,62 @@
       : doc.pages.filter(function (p) { return p.isScanned || p.isHybridImage; });
 
     if (!targets.length) {
-      return { processed: 0, cancelled: false, doc };
+      return { processed: 0, failedPages: [], cancelled: false, doc };
     }
 
     const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : function () {};
     const shouldCancel = typeof opts.shouldCancel === 'function' ? opts.shouldCancel : function () { return false; };
+    const maxDim = opts.maxDim || 1600;
+    const lang = opts.lang || 'kor+eng';
+    const WORKER_RECYCLE_INTERVAL = opts.workerRecycleInterval || 12;
+    const MAX_CELL_RESCUES = 10;
 
     let currentIdx = 0;
     let currentPageNum = targets[0].pageNumber;
+    let worker = null;
+    let workerDead = false;
+    let pagesWithWorker = 0;
+    const failedPages = [];
 
-    const worker = await global.Tesseract.createWorker(opts.lang || 'kor+eng', 1, {
-      logger: function (m) {
-        if (!m) return;
-        const pageProg = typeof m.progress === 'number' ? m.progress : 0;
-        const overall = Math.min(1, (currentIdx + pageProg) / targets.length);
-        onProgress({
-          fileName: doc.fileName,
-          pageIndex: currentIdx + 1,
-          totalTargetPages: targets.length,
-          pageNumber: currentPageNum,
-          stage: mapTesseractStage(m.status),
-          progress: overall
-        });
+    const ocrLogger = function (m) {
+      if (!m) return;
+      const pageProg = typeof m.progress === 'number' ? m.progress : 0;
+      const overall = Math.min(1, (currentIdx + pageProg) / targets.length);
+      onProgress({
+        fileName: doc.fileName,
+        pageIndex: currentIdx + 1,
+        totalTargetPages: targets.length,
+        pageNumber: currentPageNum,
+        stage: mapTesseractStage(m.status),
+        progress: overall
+      });
+    };
+
+    const ocrErrorHandler = function () {
+      workerDead = true;
+    };
+
+    async function ensureWorker() {
+      if (worker && !workerDead && pagesWithWorker < WORKER_RECYCLE_INTERVAL) {
+        return worker;
       }
-    });
+      if (worker) {
+        await terminateWorkerSafe(worker);
+        worker = null;
+      }
+      workerDead = false;
+      pagesWithWorker = 0;
+      worker = await createResilientOcrWorker(lang, ocrLogger, ocrErrorHandler);
+      return worker;
+    }
+
+    // Initialize worker upfront so network/CDN/browser init failures surface cleanly
+    try {
+      await ensureWorker();
+    } catch (initErr) {
+      const detail = (initErr && initErr.message) ? initErr.message : String(initErr);
+      throw new Error(`OCR 엔진 초기화에 실패했습니다 (${detail}). 인터넷 연결·CDN 차단 여부 또는 브라우저 메모리를 확인해 주세요.`);
+    }
 
     let processed = 0;
     let cancelled = false;
@@ -1764,6 +1889,9 @@
         if (shouldCancel()) {
           cancelled = true;
           break;
+        }
+        if (i > 0) {
+          await yieldToMain();
         }
         currentIdx = i;
         const pageObj = targets[i];
@@ -1777,48 +1905,71 @@
           progress: i / targets.length
         });
 
-        const canvas = await renderPdfPageForOcr(doc.pdfDoc, pageObj.pageNumber, opts.maxDim || 2200);
-        const canvasH = canvas.height || 0;
-        let detected = { tables: [], hSegs: [], vSegs: [], darkMask: null };
+        let pageSucceeded = false;
+        let lastPageErr = null;
+        let canvas = null;
+        let ocrCanvas = null;
+
         try {
-          detected = detectCanvasTableGrids(canvas);
-        } catch (gridErr) {
-          detected = { tables: [], hSegs: [], vSegs: [], darkMask: null };
-        }
-
-        let ocrText = '';
-        let ocrTables = null;
-        let ocrPdfItems = [];
-
-        if (detected.tables.length > 0) {
-          const ocrCanvas = buildBorderCleanedCanvas(canvas, detected);
-          if (typeof worker.setParameters === 'function') {
-            try { await worker.setParameters({ tessedit_pageseg_mode: '6' }); } catch (e) {}
+          const activeWorker = await ensureWorker();
+          canvas = await renderPdfPageForOcr(doc.pdfDoc, pageObj.pageNumber, maxDim);
+          const canvasH = canvas.height || 0;
+          let detected = { tables: [], hSegs: [], vSegs: [], darkMask: null };
+          try {
+            detected = detectCanvasTableGrids(canvas);
+          } catch (gridErr) {
+            detected = { tables: [], hSegs: [], vSegs: [], darkMask: null };
           }
-          const result = await worker.recognize(ocrCanvas);
-          const words = extractTesseractWords(result);
-          let reconstructed = reconstructPageWithTables(words, detected.tables, { pad: 2 });
 
-          // 표 셀 누락/저신뢰도 보완: 잉크가 있는 빈 셀 또는 신뢰도 55 미만 셀을 개별 크롭 재인식 (최대 40셀)
-          let rescuedAny = false;
-          let rescueCount = 0;
-          for (let ti = 0; ti < detected.tables.length && rescueCount < 40; ti += 1) {
-            const tbl = detected.tables[ti];
-            for (let ci = 0; ci < tbl.cells.length && rescueCount < 40; ci += 1) {
-              const cell = tbl.cells[ci];
-              const needRescue = cell.hasInk && (!cell.text || (typeof cell.avgConf === 'number' && cell.avgConf < 55));
-              const cw = Math.round(cell.x2 - cell.x1 - 4);
-              const ch = Math.round(cell.y2 - cell.y1 - 4);
-              if (!needRescue || cw < 10 || ch < 10) continue;
+          let ocrText = '';
+          let ocrTables = null;
+          let ocrPdfItems = [];
+
+          if (detected.tables.length > 0) {
+            ocrCanvas = buildBorderCleanedCanvas(canvas, detected);
+            // Release darkMask immediately before WASM recognition to reduce heap pressure
+            detected.darkMask = null;
+            if (typeof activeWorker.setParameters === 'function') {
+              try { await activeWorker.setParameters({ tessedit_pageseg_mode: '6' }); } catch (e) {}
+            }
+            const result = await activeWorker.recognize(ocrCanvas);
+            const words = extractTesseractWords(result);
+            let reconstructed = reconstructPageWithTables(words, detected.tables, { pad: 2 });
+
+            // 표 셀 누락/저신뢰도 보완: 빈 잉크 셀 우선, 이후 신뢰도 40 미만 셀을 개별 크롭 재인식 (최대 10셀)
+            const rescueCandidates = [];
+            for (let ti = 0; ti < detected.tables.length; ti += 1) {
+              const tbl = detected.tables[ti];
+              for (let ci = 0; ci < tbl.cells.length; ci += 1) {
+                const cell = tbl.cells[ci];
+                if (!cell.hasInk) continue;
+                const isEmpty = !cell.text;
+                const isSevereLowConf = typeof cell.avgConf === 'number' && cell.avgConf < 40;
+                if (!isEmpty && !isSevereLowConf) continue;
+                rescueCandidates.push({ cell, priority: isEmpty ? 0 : 1 });
+              }
+            }
+            rescueCandidates.sort(function (a, b) { return a.priority - b.priority; });
+
+            let rescuedAny = false;
+            let rescueCount = 0;
+            const ocW = ocrCanvas.width || 0;
+            const ocH = ocrCanvas.height || 0;
+            for (let rci = 0; rci < rescueCandidates.length && rescueCount < MAX_CELL_RESCUES; rci += 1) {
+              if (shouldCancel()) {
+                cancelled = true;
+                break;
+              }
+              const cell = rescueCandidates[rci].cell;
+              const left = Math.max(0, Math.min(ocW - 1, Math.round(cell.x1 + 2)));
+              const top = Math.max(0, Math.min(ocH - 1, Math.round(cell.y1 + 2)));
+              const cw = Math.min(ocW - left, Math.round(cell.x2 - cell.x1 - 4));
+              const ch = Math.min(ocH - top, Math.round(cell.y2 - cell.y1 - 4));
+              if (cw < 10 || ch < 10) continue;
               rescueCount += 1;
               try {
-                const cellRes = await worker.recognize(ocrCanvas, {
-                  rectangle: {
-                    left: Math.round(cell.x1 + 2),
-                    top: Math.round(cell.y1 + 2),
-                    width: cw,
-                    height: ch
-                  }
+                const cellRes = await activeWorker.recognize(ocrCanvas, {
+                  rectangle: { left, top, width: cw, height: ch }
                 });
                 const rawLines = String((cellRes && cellRes.data && cellRes.data.text) || '').split('\n');
                 const joinedCell = joinWrappedCellLines(rawLines);
@@ -1830,64 +1981,105 @@
                 // ignore single-cell rescue failure
               }
             }
+
+            if (rescuedAny) {
+              reconstructed = reconstructPageWithTables(words, detected.tables, { pad: 2, useExistingCellText: true });
+            }
+
+            if (typeof activeWorker.setParameters === 'function') {
+              try { await activeWorker.setParameters({ tessedit_pageseg_mode: '3' }); } catch (e) {}
+            }
+
+            ocrText = reconstructed.text || normalizeText((result && result.data && result.data.text) || '');
+            ocrTables = reconstructed.tables && reconstructed.tables.length ? reconstructed.tables : null;
+            ocrPdfItems = words.map(function (wd) {
+              return { str: wd.str, x: wd.x, y: canvasH - wd.yTop - wd.h, w: wd.w, h: wd.h };
+            });
+          } else {
+            const result = await activeWorker.recognize(canvas);
+            const words = extractTesseractWords(result);
+            ocrText = normalizeText((result && result.data && result.data.text) || '');
+            ocrPdfItems = words.map(function (wd) {
+              return { str: wd.str, x: wd.x, y: canvasH - wd.yTop - wd.h, w: wd.w, h: wd.h };
+            });
           }
 
-          if (rescuedAny) {
-            reconstructed = reconstructPageWithTables(words, detected.tables, { pad: 2, useExistingCellText: true });
+          if (cancelled) break;
+          applyOcrResultToPage(pageObj, ocrText, ocrTables, ocrPdfItems, opts.forceAll);
+          pagesWithWorker += 1;
+          processed += 1;
+          pageSucceeded = true;
+        } catch (pageErr) {
+          lastPageErr = pageErr;
+          workerDead = true;
+          await terminateWorkerSafe(worker);
+          worker = null;
+        } finally {
+          if (ocrCanvas) {
+            ocrCanvas.width = 0;
+            ocrCanvas.height = 0;
+            ocrCanvas = null;
           }
-
-          if (typeof worker.setParameters === 'function') {
-            try { await worker.setParameters({ tessedit_pageseg_mode: '3' }); } catch (e) {}
+          if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+            canvas = null;
           }
-          ocrCanvas.width = 0;
-          ocrCanvas.height = 0;
-
-          ocrText = reconstructed.text || normalizeText((result && result.data && result.data.text) || '');
-          ocrTables = reconstructed.tables && reconstructed.tables.length ? reconstructed.tables : null;
-          ocrPdfItems = words.map(function (wd) {
-            return { str: wd.str, x: wd.x, y: canvasH - wd.yTop - wd.h, w: wd.w, h: wd.h };
-          });
-        } else {
-          const result = await worker.recognize(canvas);
-          const words = extractTesseractWords(result);
-          ocrText = normalizeText((result && result.data && result.data.text) || '');
-          ocrPdfItems = words.map(function (wd) {
-            return { str: wd.str, x: wd.x, y: canvasH - wd.yTop - wd.h, w: wd.w, h: wd.h };
-          });
         }
 
-        // Free canvas memory ONLY after grid detection & cell rescue complete
-        canvas.width = 0;
-        canvas.height = 0;
-
-        const ocrChars = getCharCount(ocrText);
-        const existingText = pageObj.text || '';
-        const wasHybrid = !!pageObj.isHybridImage;
-
-        if (wasHybrid && existingText && ocrChars > 0) {
-          // Non-destructive merge: keep typed PDF header/title AND append OCR text from embedded scan image!
-          pageObj.text = normalizeText(`${existingText}\n[OCR 추출]\n${ocrText}`);
-          pageObj.charCount = getCharCount(pageObj.text);
-        } else if (ocrChars > 0 || opts.forceAll) {
-          pageObj.text = ocrText || existingText;
-          pageObj.charCount = getCharCount(pageObj.text);
+        // One lightweight recovery retry (1200px plain OCR without table grid/cell rescue)
+        if (!pageSucceeded && !cancelled && !shouldCancel()) {
+          let fbCanvas = null;
+          try {
+            onProgress({
+              fileName: doc.fileName,
+              pageIndex: i + 1,
+              totalTargetPages: targets.length,
+              pageNumber: currentPageNum,
+              stage: '경량 모드로 페이지 재시도 중',
+              progress: (i + 0.3) / targets.length
+            });
+            const retryWorker = await ensureWorker();
+            fbCanvas = await renderPdfPageForOcr(doc.pdfDoc, pageObj.pageNumber, Math.min(maxDim, 1200));
+            const fbH = fbCanvas.height || 0;
+            const fbResult = await retryWorker.recognize(fbCanvas);
+            const fbWords = extractTesseractWords(fbResult);
+            const fbText = normalizeText((fbResult && fbResult.data && fbResult.data.text) || '');
+            const fbItems = fbWords.map(function (wd) {
+              return { str: wd.str, x: wd.x, y: fbH - wd.yTop - wd.h, w: wd.w, h: wd.h };
+            });
+            applyOcrResultToPage(pageObj, fbText, null, fbItems, opts.forceAll);
+            pagesWithWorker += 1;
+            processed += 1;
+            pageSucceeded = true;
+          } catch (retryErr) {
+            workerDead = true;
+            await terminateWorkerSafe(worker);
+            worker = null;
+            failedPages.push({
+              pageNumber: pageObj.pageNumber,
+              message: (lastPageErr && lastPageErr.message) || (retryErr && retryErr.message) || String(retryErr)
+            });
+          } finally {
+            if (fbCanvas) {
+              fbCanvas.width = 0;
+              fbCanvas.height = 0;
+              fbCanvas = null;
+            }
+          }
         }
-        if (ocrTables && ocrTables.length) {
-          pageObj.tables = Array.isArray(pageObj.tables) && pageObj.tables.length
-            ? pageObj.tables.concat(ocrTables)
-            : ocrTables;
-        }
-        if ((!Array.isArray(pageObj.pdfItems) || !pageObj.pdfItems.length) && ocrPdfItems.length) {
-          pageObj.pdfItems = ocrPdfItems;
-        }
-        pageObj.ocrApplied = true;
-        pageObj.isHybridImage = false;
-        pageObj.isScanned = pageObj.charCount < 15;
-        processed += 1;
       }
     } finally {
-      await worker.terminate();
+      await terminateWorkerSafe(worker);
+      worker = null;
       rebuildPdfDocFromPages(doc);
+      if (failedPages.length > 0) {
+        const pageList = failedPages.slice(0, 6).map(function (f) { return `${f.pageNumber}쪽`; }).join(', ');
+        doc.warnings = Array.isArray(doc.warnings) ? doc.warnings : [];
+        doc.warnings.push(
+          `일부 페이지(${pageList}${failedPages.length > 6 ? ' 등' : ''}, 총 ${failedPages.length}쪽)는 OCR 처리 중 오류가 발생해 건너뛰었습니다. 'PDF 화면(스캔 확인)'에서 직접 확인해 주세요.`
+        );
+      }
     }
 
     onProgress({
@@ -1899,7 +2091,7 @@
       progress: 1
     });
 
-    return { processed, cancelled, doc };
+    return { processed, failedPages, cancelled, doc };
   }
 
   global.BidReview.Parsers = {
