@@ -196,6 +196,115 @@
     return String(text).replace(/(^|[\s\|\t\n])([가-힣])[ \t]+([가-힣])[ \t]+([가-힣])(?=$|[\s\|\t\n,\(\)])/g, '$1$2$3$4');
   }
 
+  function joinCellLinesLocal(lines) {
+    const parsers = global.BidReview && global.BidReview.Parsers;
+    if (parsers && typeof parsers.joinWrappedCellLines === 'function') {
+      return parsers.joinWrappedCellLines(lines);
+    }
+    const clean = [];
+    for (let i = 0; i < (lines || []).length; i += 1) {
+      const stripped = String(lines[i] || '')
+        .replace(/^[|│┃¦]+|[|│┃¦]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (stripped) clean.push(stripped);
+    }
+    if (!clean.length) return '';
+    if (clean.length === 1) return clean[0];
+    if (clean.every(function (l) { return /^[가-힣]$/.test(l); })) return clean.join('');
+    let acc = clean[0];
+    for (let i = 1; i < clean.length; i += 1) {
+      const next = clean[i];
+      if (/[-([·\/]$/.test(acc) || /^[)\],.%~]/.test(next)) {
+        acc += next;
+      } else if (/^[가-힣][)\]]?$/.test(next) && /[가-힣]$/.test(acc)) {
+        acc += next;
+      } else {
+        acc += ' ' + next;
+      }
+    }
+    return acc.replace(/\s+/g, ' ').trim();
+  }
+
+  /**
+   * 벡터 PDF / 캔버스 OCR에서 추출된 구조화 격자 표(pg.tables)에서 열 헤더를 매핑해 행 객체를 반환한다.
+   * fullRowTexts가 병합 셀(rowSpan)을 이미 반영하고 각 셀 내부 줄바꿈이 이어져 있으므로 열 밀림이 발생하지 않는다.
+   */
+  function extractTableRowsFromGridTables(tables, colSpecs, opts) {
+    const o = opts || {};
+    if (!Array.isArray(tables) || !tables.length || !Array.isArray(colSpecs) || !colSpecs.length) {
+      return { matched: false, rows: [] };
+    }
+    const minCols = o.minMatchedCols || 3;
+
+    for (let ti = 0; ti < tables.length; ti += 1) {
+      const tbl = tables[ti];
+      if (!tbl || !Array.isArray(tbl.rows) || tbl.rows.length < 2) continue;
+
+      const maxHeaderScan = Math.min(tbl.rows.length, 4);
+      let bestHeader = null;
+
+      for (let startR = 0; startR < maxHeaderScan; startR += 1) {
+        for (let span = 1; span <= 3 && startR + span <= tbl.rows.length; span += 1) {
+          const matched = {};
+          let matchCount = 0;
+          for (let r = startR; r < startR + span; r += 1) {
+            const row = tbl.rows[r];
+            const cells = Array.isArray(row.cells) ? row.cells : [];
+            for (let ci = 0; ci < cells.length; ci += 1) {
+              const cell = cells[ci];
+              const txtNoSpace = String(cell.text || '').replace(/\s+/g, '');
+              if (!txtNoSpace) continue;
+              for (let si = 0; si < colSpecs.length; si += 1) {
+                const spec = colSpecs[si];
+                if (!matched[spec.key] && spec.headerRe.test(txtNoSpace)) {
+                  // 병합 헤더가 여러 열을 덮으면 하위 행의 단일 열 헤더가 우선되도록 colSpan===1일 때만 즉시 확정
+                  const isSingleCol = cell.c0 === cell.c1;
+                  if (isSingleCol) {
+                    matched[spec.key] = cell.c0;
+                    matchCount += 1;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+          if (matchCount >= minCols) {
+            if (!bestHeader || matchCount > bestHeader.matchCount) {
+              bestHeader = { matchCount, matched, headerEndRow: startR + span - 1 };
+            }
+          }
+        }
+      }
+
+      if (!bestHeader) continue;
+
+      const colKeys = Object.keys(bestHeader.matched);
+      const rows = [];
+      for (let r = bestHeader.headerEndRow + 1; r < tbl.rows.length; r += 1) {
+        const rowObj = tbl.rows[r];
+        const full = Array.isArray(rowObj.fullRowTexts) ? rowObj.fullRowTexts : [];
+        const rawParts = full.map(function (t) { return cleanTableCell(t || ''); }).filter(Boolean);
+        if (!rawParts.length) continue;
+        const firstNonEmpty = rawParts[0];
+        if (/^(?:계|합\s*계|소\s*계)(?:\s|$|\d+\s*명|\d+\s*건)/.test(firstNonEmpty)) break;
+        if (o.stopHeadingRe && o.stopHeadingRe.test(rawParts.join(' '))) break;
+
+        const outRow = {};
+        colKeys.forEach(function (k) {
+          const cIdx = bestHeader.matched[k];
+          outRow[k] = cleanTableCell(full[cIdx] || '');
+        });
+        outRow._rawRowText = rawParts.join(' | ');
+        rows.push(outRow);
+      }
+      if (rows.length > 0) {
+        return { matched: true, rows };
+      }
+    }
+    return { matched: false, rows: [] };
+  }
+
   function extractTableRowsFromPdfItems(pdfItems, colSpecs, opts) {
     const o = opts || {};
     if (!Array.isArray(pdfItems) || !pdfItems.length || !Array.isArray(colSpecs) || !colSpecs.length) {
@@ -260,7 +369,10 @@
           cur = { items: [it], minX: it.x, maxX: it.x + it.w, y: it.y };
         } else {
           const gap = it.x - cur.maxX;
-          if (gap <= 14) {
+          const prevStr = (cur.items[cur.items.length - 1].str || '').trim();
+          const curStr = (it.str || '').trim();
+          const isSpacedKoreanHeader = /^[가-힣]$/.test(prevStr) && /^[가-힣]$/.test(curStr);
+          if (gap <= 6 || (gap <= 14 && isSpacedKoreanHeader)) {
             cur.items.push(it);
             cur.maxX = Math.max(cur.maxX, it.x + it.w);
           } else {
@@ -318,14 +430,9 @@
 
     if (!bestBand) return { matched: false, rows: [] };
 
-    // 3. Sort matched columns by cx ascending & build midpoint X-boundaries
+    // 3. Sort matched columns by cx ascending
     const cols = Object.keys(bestBand.matched).map(function (k) { return bestBand.matched[k]; });
     cols.sort(function (a, b) { return a.cx - b.cx; });
-    const colBounds = cols.map(function (col, idx) {
-      const minX = idx === 0 ? -Infinity : (cols[idx - 1].cx + col.cx) / 2;
-      const maxX = idx === cols.length - 1 ? Infinity : (col.cx + cols[idx + 1].cx) / 2;
-      return { key: col.key, cx: col.cx, minX, maxX };
-    });
 
     // 4. Determine body stop Y
     let stopY = -Infinity;
@@ -343,22 +450,107 @@
       }
     }
 
-    // 5. Collect body items & assign to column
-    const bodyItems = [];
+    // 4B. Collect raw body items & find whitespace-valley column boundaries (prevents midpoint cuts into wide left-aligned columns!)
+    const rawBodyItems = [];
     for (let i = 0; i < items.length; i += 1) {
       const it = items[i];
       if (it.y >= bestBand.headerBottomY - 2) continue;
       if (stopY !== -Infinity && it.y <= stopY + 1) continue;
+      rawBodyItems.push(it);
+    }
+    if (!rawBodyItems.length) return { matched: true, rows: [] };
+
+    const dividers = [];
+    const binSize = 2;
+    for (let idx = 1; idx < cols.length; idx += 1) {
+      const leftX = cols[idx - 1].cx;
+      const rightX = cols[idx].cx;
+      const midX = (leftX + rightX) / 2;
+      const spanW = rightX - leftX;
+      if (spanW < 12) {
+        dividers.push(midX);
+        continue;
+      }
+      const nBins = Math.ceil(spanW / binSize);
+      const occ = new Int32Array(nBins);
+      for (let bi = 0; bi < rawBodyItems.length; bi += 1) {
+        const it = rawBodyItems[bi];
+        const ix1 = it.x;
+        const ix2 = it.x + Math.max(2, it.w);
+        if (ix2 <= leftX || ix1 >= rightX) continue;
+        const bStart = Math.max(0, Math.floor((ix1 - leftX) / binSize));
+        const bEnd = Math.min(nBins - 1, Math.floor((ix2 - leftX) / binSize));
+        for (let b = bStart; b <= bEnd; b += 1) occ[b] += 1;
+      }
+
+      // Find widest zero-occupancy valley strictly inside [leftX, rightX]
+      let bestZeroStart = -1;
+      let bestZeroLen = 0;
+      let curStart = -1;
+      let curLen = 0;
+      for (let b = 1; b < nBins - 1; b += 1) {
+        if (occ[b] === 0) {
+          if (curStart < 0) curStart = b;
+          curLen += 1;
+          if (curLen > bestZeroLen) {
+            bestZeroLen = curLen;
+            bestZeroStart = curStart;
+          }
+        } else {
+          curStart = -1;
+          curLen = 0;
+        }
+      }
+      if (bestZeroLen >= 2) {
+        dividers.push(leftX + (bestZeroStart + bestZeroLen / 2) * binSize);
+      } else {
+        // Fallback to minimum-occupancy bin closest to midpoint
+        let minOcc = Infinity;
+        let bestBin = Math.floor(nBins / 2);
+        for (let b = 1; b < nBins - 1; b += 1) {
+          if (occ[b] < minOcc || (occ[b] === minOcc && Math.abs(b - nBins / 2) < Math.abs(bestBin - nBins / 2))) {
+            minOcc = occ[b];
+            bestBin = b;
+          }
+        }
+        dividers.push(minOcc === 0 ? (leftX + (bestBin + 0.5) * binSize) : midX);
+      }
+    }
+
+    const colBounds = cols.map(function (col, idx) {
+      const minX = idx === 0 ? -Infinity : dividers[idx - 1];
+      const maxX = idx === cols.length - 1 ? Infinity : dividers[idx];
+      return { key: col.key, cx: col.cx, minX, maxX };
+    });
+
+    // 5. Assign body items to column (keep wide left-aligned items in their starting column!)
+    const bodyItems = [];
+    for (let i = 0; i < rawBodyItems.length; i += 1) {
+      const it = rawBodyItems[i];
       let colKey = colBounds[colBounds.length - 1].key;
+      let assigned = false;
+      // If item spans more than half of the column containing its left edge, anchor by left edge x
       for (let b = 0; b < colBounds.length; b += 1) {
-        if (it.cx >= colBounds[b].minX && it.cx < colBounds[b].maxX) {
-          colKey = colBounds[b].key;
+        const cb = colBounds[b];
+        if (it.x >= cb.minX && it.x < cb.maxX) {
+          const finiteW = (isFinite(cb.minX) && isFinite(cb.maxX)) ? (cb.maxX - cb.minX) : 0;
+          if (finiteW > 0 && it.w > finiteW * 0.5) {
+            colKey = cb.key;
+            assigned = true;
+          }
           break;
+        }
+      }
+      if (!assigned) {
+        for (let b = 0; b < colBounds.length; b += 1) {
+          if (it.cx >= colBounds[b].minX && it.cx < colBounds[b].maxX) {
+            colKey = colBounds[b].key;
+            break;
+          }
         }
       }
       bodyItems.push(Object.assign({}, it, { colKey }));
     }
-    if (!bodyItems.length) return { matched: true, rows: [] };
 
     // 6. Pick anchor column with the most valid row anchors
     const anchorKeys = Array.isArray(o.anchorKeys) && o.anchorKeys.length
@@ -471,22 +663,25 @@
           if (Math.abs(a.y - b.y) > 3.5) return b.y - a.y;
           return a.x - b.x;
         });
-        let joined = '';
+        const cellLines = [];
+        let curLineStr = '';
         for (let i = 0; i < cellItems.length; i += 1) {
           const cur = cellItems[i];
           if (i === 0) {
-            joined += cur.str;
+            curLineStr = cur.str;
           } else {
             const prev = cellItems[i - 1];
             if (Math.abs(cur.y - prev.y) > 3.5) {
-              joined += ' ' + cur.str;
+              if (curLineStr.trim()) cellLines.push(curLineStr.trim());
+              curLineStr = cur.str;
             } else {
               const gap = cur.x - (prev.x + prev.w);
-              joined += (gap > 2 && !joined.endsWith(' ') && !cur.str.startsWith(' ')) ? (' ' + cur.str) : cur.str;
+              curLineStr += (gap > 2 && !curLineStr.endsWith(' ') && !cur.str.startsWith(' ')) ? (' ' + cur.str) : cur.str;
             }
           }
         }
-        const cleaned = joined.replace(/\s+/g, ' ').trim();
+        if (curLineStr.trim()) cellLines.push(curLineStr.trim());
+        const cleaned = joinCellLinesLocal(cellLines);
         row[cb.key] = cleaned;
         if (cleaned) allRowParts.push(cleaned);
       });
@@ -540,7 +735,8 @@
         hasEmbeddedImage: !!pg.hasEmbeddedImage,
         isScanned: !!pg.isScanned,
         ocrApplied: !!pg.ocrApplied,
-        pdfItems: Array.isArray(pg.pdfItems) ? pg.pdfItems : null
+        pdfItems: Array.isArray(pg.pdfItems) ? pg.pdfItems : null,
+        tables: Array.isArray(pg.tables) ? pg.tables : null
       };
     });
   }
@@ -1112,6 +1308,27 @@
             matchedPages.push(pg.pageNumber);
           }
 
+          // Path A0: Exact structured grid tables from PDF vector borders or grid-guided OCR (rowSpan/colSpan preserved!)
+          if (pg.tables && pg.tables.length > 0) {
+            const gTbl = extractTableRowsFromGridTables(pg.tables, kpColSpecs, {
+              minMatchedCols: 3,
+              stopHeadingRe: /(?:조\s*직\s*및\s*인\s*원|1\s*[.\)]\s*제\s*안\s*업\s*체|참\s*여\s*인\s*력\s*이\s*력|자\s*기\s*평\s*가\s*서)/
+            });
+            if (gTbl.matched && gTbl.rows.length > 0) {
+              gTbl.rows.forEach(function (row) {
+                if (entries.length >= 10) return;
+                const projTitle = cleanTableCell(row.project || '');
+                if (!projTitle || projTitle.length < 4 || /^(?:용역명|사업명|소계|합계)/.test(projTitle.replace(/\s+/g, ''))) return;
+                const pName = row.name ? resolvePersonFromText(row.name) : resolvePersonFromText(row._rawRowText || '');
+                const period = normalizeKpPeriod(row.period || '');
+                const client = cleanTableCell(row.client || '');
+                const isFinalCompleted = finalCompletedRe.test((row.note || '') + ' ' + projTitle + ' ' + (row._rawRowText || ''));
+                pushKeyProj(pName, { title: projTitle, period, client }, isFinalCompleted);
+              });
+              if (entries.length > 0) return;
+            }
+          }
+
           // Path A: PDF geometric X/Y table reconstruction when pdfItems are available
           if (pg.pdfItems && pg.pdfItems.length > 0) {
             const tbl = extractTableRowsFromPdfItems(pg.pdfItems, kpColSpecs, {
@@ -1496,6 +1713,18 @@
         const sm = pg.text.match(startRe);
         if (!sm) return;
 
+        // Path A0: Exact structured grid tables (PDF vector borders or grid-guided OCR)
+        if (pg.tables && pg.tables.length > 0) {
+          const gTbl = extractTableRowsFromGridTables(pg.tables, colSpecs, {
+            minMatchedCols: 3,
+            stopHeadingRe: stopRe
+          });
+          if (gTbl.matched && gTbl.rows.length > 0) {
+            gTbl.rows.forEach(function (r) { pushOrgPerson(r); });
+            if (out.length > 0) return;
+          }
+        }
+
         // Path A: PDF geometric table reconstruction
         if (pg.pdfItems && pg.pdfItems.length > 0) {
           const tbl = extractTableRowsFromPdfItems(pg.pdfItems, colSpecs, {
@@ -1657,6 +1886,18 @@
         if ((isMultiPage && isTocPage(pg.rawText)) || !pg.text) return;
         const sm = pg.text.match(startRe);
         if (!sm) return;
+
+        // Path A0: Exact structured grid tables (PDF vector borders or grid-guided OCR)
+        if (pg.tables && pg.tables.length > 0) {
+          const gTbl = extractTableRowsFromGridTables(pg.tables, colSpecs, {
+            minMatchedCols: 3,
+            stopHeadingRe: stopRe
+          });
+          if (gTbl.matched && gTbl.rows.length > 0) {
+            gTbl.rows.forEach(function (r) { pushSelfEvalPerson(r); });
+            if (out.length > 0) return;
+          }
+        }
 
         // Path A: PDF geometric table reconstruction
         if (pg.pdfItems && pg.pdfItems.length > 0) {

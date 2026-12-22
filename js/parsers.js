@@ -35,6 +35,930 @@
     return (text || '').replace(/\s+/g, '').length;
   }
 
+  /**
+   * 하나의 표 칸(셀) 안에서 줄바꿈된 여러 줄을 자연스럽게 이어 붙인다.
+   */
+  function joinWrappedCellLines(lines) {
+    const clean = [];
+    for (let i = 0; i < (lines || []).length; i += 1) {
+      const stripped = String(lines[i] || '')
+        .replace(/^[|│┃¦]+|[|│┃¦]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (stripped) clean.push(stripped);
+    }
+    if (!clean.length) return '';
+    if (clean.length === 1) return clean[0];
+
+    // 모든 줄이 한글 1음절씩 세로 분리된 경우 (예: ["김","영","상"] -> "김영상")
+    if (clean.every(function (l) { return /^[가-힣]$/.test(l); })) {
+      return clean.join('');
+    }
+
+    let acc = clean[0];
+    for (let i = 1; i < clean.length; i += 1) {
+      const next = clean[i];
+      if (/[-([·\/]$/.test(acc) || /^[)\],.%~]/.test(next)) {
+        acc += next;
+      } else if (/^[가-힣][)\]]?$/.test(next) && /[가-힣]$/.test(acc)) {
+        // 단어 끝 1음절 줄바꿈 (예: "품질관리" + "팀" -> "품질관리팀", "경희대학" + "교" -> "경희대학교")
+        acc += next;
+      } else {
+        acc += ' ' + next;
+      }
+    }
+    return acc.replace(/\s+/g, ' ').trim();
+  }
+
+  function sumMergedIntervalOverlap(intervals, lo, hi) {
+    const clipped = [];
+    for (let i = 0; i < intervals.length; i += 1) {
+      const a = Math.max(lo, intervals[i][0]);
+      const b = Math.min(hi, intervals[i][1]);
+      if (b > a) clipped.push([a, b]);
+    }
+    if (!clipped.length) return 0;
+    clipped.sort(function (u, v) { return u[0] - v[0]; });
+    let total = 0;
+    let curA = clipped[0][0];
+    let curB = clipped[0][1];
+    for (let i = 1; i < clipped.length; i += 1) {
+      if (clipped[i][0] <= curB) {
+        if (clipped[i][1] > curB) curB = clipped[i][1];
+      } else {
+        total += curB - curA;
+        curA = clipped[i][0];
+        curB = clipped[i][1];
+      }
+    }
+    total += curB - curA;
+    return total;
+  }
+
+  /**
+   * 수평/수직 선분 집합(top-down 좌표계)에서 병합 셀(rowSpan/colSpan)을 보존하는 표 격자를 생성한다.
+   */
+  function buildTableGridsFromSegments(hSegs, vSegs, opts) {
+    const o = opts || {};
+    const yTol = o.yTol != null ? o.yTol : 3;
+    const xTol = o.xTol != null ? o.xTol : 3;
+    const gapTol = o.gapTol != null ? o.gapTol : 5;
+    const endTol = o.endTol != null ? o.endTol : 6;
+    const minTableW = o.minTableW != null ? o.minTableW : 80;
+    const minTableH = o.minTableH != null ? o.minTableH : 30;
+    const minCellSize = o.minCellSize != null ? o.minCellSize : 8;
+
+    function clusterAndMerge(segs, isHoriz, posTol) {
+      const norm = [];
+      for (let i = 0; i < (segs || []).length; i += 1) {
+        const s = segs[i];
+        if (!s) continue;
+        if (isHoriz) {
+          const x1 = Math.min(s.x1, s.x2);
+          const x2 = Math.max(s.x1, s.x2);
+          if (x2 - x1 > 0.5) norm.push({ pos: s.y, a: x1, b: x2, len: x2 - x1 });
+        } else {
+          const y1 = Math.min(s.y1, s.y2);
+          const y2 = Math.max(s.y1, s.y2);
+          if (y2 - y1 > 0.5) norm.push({ pos: s.x, a: y1, b: y2, len: y2 - y1 });
+        }
+      }
+      norm.sort(function (u, v) { return u.pos - v.pos; });
+      const groups = [];
+      for (let i = 0; i < norm.length; i += 1) {
+        const cur = norm[i];
+        let placed = false;
+        for (let g = groups.length - 1; g >= 0; g -= 1) {
+          if (Math.abs(cur.pos - groups[g].avgPos) <= posTol) {
+            const grp = groups[g];
+            const totalLen = grp.totalLen + cur.len;
+            grp.avgPos = (grp.avgPos * grp.totalLen + cur.pos * cur.len) / totalLen;
+            grp.totalLen = totalLen;
+            grp.items.push(cur);
+            placed = true;
+            break;
+          }
+          if (cur.pos - groups[g].avgPos > posTol) break;
+        }
+        if (!placed) groups.push({ avgPos: cur.pos, totalLen: cur.len, items: [cur] });
+      }
+      const merged = [];
+      for (let g = 0; g < groups.length; g += 1) {
+        const grp = groups[g];
+        grp.items.sort(function (u, v) { return u.a - v.a; });
+        let curA = grp.items[0].a;
+        let curB = grp.items[0].b;
+        for (let i = 1; i < grp.items.length; i += 1) {
+          if (grp.items[i].a <= curB + gapTol) {
+            if (grp.items[i].b > curB) curB = grp.items[i].b;
+          } else {
+            merged.push(isHoriz
+              ? { y: grp.avgPos, x1: curA, x2: curB }
+              : { x: grp.avgPos, y1: curA, y2: curB });
+            curA = grp.items[i].a;
+            curB = grp.items[i].b;
+          }
+        }
+        merged.push(isHoriz
+          ? { y: grp.avgPos, x1: curA, x2: curB }
+          : { x: grp.avgPos, y1: curA, y2: curB });
+      }
+      return merged;
+    }
+
+    const mH = clusterAndMerge(hSegs, true, yTol);
+    const mV = clusterAndMerge(vSegs, false, xTol);
+    if (mH.length < 3 || mV.length < 3) return [];
+
+    // Connected components of intersecting H and V segments
+    const nH = mH.length;
+    const nV = mV.length;
+    const hVisited = new Uint8Array(nH);
+    const vVisited = new Uint8Array(nV);
+    const tables = [];
+
+    function intersects(h, v) {
+      return h.x1 - endTol <= v.x && v.x <= h.x2 + endTol &&
+        v.y1 - endTol <= h.y && h.y <= v.y2 + endTol;
+    }
+
+    function collapseCoords(vals, minGap) {
+      const sorted = vals.slice().sort(function (a, b) { return a - b; });
+      if (!sorted.length) return [];
+      const out = [];
+      let sum = sorted[0];
+      let cnt = 1;
+      for (let i = 1; i < sorted.length; i += 1) {
+        if (sorted[i] - (sum / cnt) < minGap) {
+          sum += sorted[i];
+          cnt += 1;
+        } else {
+          out.push(sum / cnt);
+          sum = sorted[i];
+          cnt = 1;
+        }
+      }
+      out.push(sum / cnt);
+      return out;
+    }
+
+    for (let startH = 0; startH < nH; startH += 1) {
+      if (hVisited[startH]) continue;
+      const compH = [];
+      const compV = [];
+      const queue = [{ isH: true, idx: startH }];
+      hVisited[startH] = 1;
+      while (queue.length) {
+        const node = queue.pop();
+        if (node.isH) {
+          const h = mH[node.idx];
+          compH.push(h);
+          for (let vi = 0; vi < nV; vi += 1) {
+            if (!vVisited[vi] && intersects(h, mV[vi])) {
+              vVisited[vi] = 1;
+              queue.push({ isH: false, idx: vi });
+            }
+          }
+        } else {
+          const v = mV[node.idx];
+          compV.push(v);
+          for (let hi = 0; hi < nH; hi += 1) {
+            if (!hVisited[hi] && intersects(mH[hi], v)) {
+              hVisited[hi] = 1;
+              queue.push({ isH: true, idx: hi });
+            }
+          }
+        }
+      }
+
+      if (compH.length < 3 || compV.length < 3) continue;
+      const ys = collapseCoords(compH.map(function (h) { return h.y; }), minCellSize);
+      const xs = collapseCoords(compV.map(function (v) { return v.x; }), minCellSize);
+      if (ys.length < 3 || xs.length < 3) continue;
+
+      const xMin = xs[0];
+      const xMax = xs[xs.length - 1];
+      const yMin = ys[0];
+      const yMax = ys[ys.length - 1];
+      if ((xMax - xMin) < minTableW || (yMax - yMin) < minTableH) continue;
+
+      const R = ys.length - 1;
+      const C = xs.length - 1;
+      const vSnapTol = Math.max(xTol * 1.5, minCellSize * 0.45);
+      const hSnapTol = Math.max(yTol * 1.5, minCellSize * 0.45);
+
+      const vIntervalsByCol = new Array(C + 1);
+      for (let c = 0; c <= C; c += 1) {
+        const list = [];
+        for (let i = 0; i < compV.length; i += 1) {
+          if (Math.abs(compV[i].x - xs[c]) <= vSnapTol) list.push([compV[i].y1, compV[i].y2]);
+        }
+        vIntervalsByCol[c] = list;
+      }
+
+      const hIntervalsByRow = new Array(R + 1);
+      for (let r = 0; r <= R; r += 1) {
+        const list = [];
+        for (let i = 0; i < compH.length; i += 1) {
+          if (Math.abs(compH[i].y - ys[r]) <= hSnapTol) list.push([compH[i].x1, compH[i].x2]);
+        }
+        hIntervalsByRow[r] = list;
+      }
+
+      function hasVWall(r, cBoundary) {
+        if (cBoundary <= 0 || cBoundary >= C) return true;
+        const hLen = ys[r + 1] - ys[r];
+        if (hLen <= 0) return true;
+        return sumMergedIntervalOverlap(vIntervalsByCol[cBoundary], ys[r], ys[r + 1]) >= hLen * 0.55;
+      }
+
+      function hasHWall(rBoundary, c) {
+        if (rBoundary <= 0 || rBoundary >= R) return true;
+        const wLen = xs[c + 1] - xs[c];
+        if (wLen <= 0) return true;
+        return sumMergedIntervalOverlap(hIntervalsByRow[rBoundary], xs[c], xs[c + 1]) >= wLen * 0.55;
+      }
+
+      const visited = [];
+      const gridMap = [];
+      for (let r = 0; r < R; r += 1) {
+        visited.push(new Uint8Array(C));
+        gridMap.push(new Array(C));
+      }
+
+      const cells = [];
+      for (let r = 0; r < R; r += 1) {
+        for (let c = 0; c < C; c += 1) {
+          if (visited[r][c]) continue;
+          const q = [[r, c]];
+          visited[r][c] = 1;
+          const members = [];
+          let r0 = r;
+          let r1 = r;
+          let c0 = c;
+          let c1 = c;
+          while (q.length) {
+            const pair = q.pop();
+            const cr = pair[0];
+            const cc = pair[1];
+            members.push(pair);
+            if (cr < r0) r0 = cr;
+            if (cr > r1) r1 = cr;
+            if (cc < c0) c0 = cc;
+            if (cc > c1) c1 = cc;
+            if (cc + 1 < C && !visited[cr][cc + 1] && !hasVWall(cr, cc + 1)) {
+              visited[cr][cc + 1] = 1;
+              q.push([cr, cc + 1]);
+            }
+            if (cc - 1 >= 0 && !visited[cr][cc - 1] && !hasVWall(cr, cc)) {
+              visited[cr][cc - 1] = 1;
+              q.push([cr, cc - 1]);
+            }
+            if (cr + 1 < R && !visited[cr + 1][cc] && !hasHWall(cr + 1, cc)) {
+              visited[cr + 1][cc] = 1;
+              q.push([cr + 1, cc]);
+            }
+            if (cr - 1 >= 0 && !visited[cr - 1][cc] && !hasHWall(cr, cc)) {
+              visited[cr - 1][cc] = 1;
+              q.push([cr - 1, cc]);
+            }
+          }
+          const cell = {
+            r0, r1, c0, c1,
+            x1: xs[c0], y1: ys[r0], x2: xs[c1 + 1], y2: ys[r1 + 1],
+            text: ''
+          };
+          cells.push(cell);
+          for (let mi = 0; mi < members.length; mi += 1) {
+            gridMap[members[mi][0]][members[mi][1]] = cell;
+          }
+        }
+      }
+
+      tables.push({
+        x1: xMin, y1: yMin, x2: xMax, y2: yMax,
+        rowCount: R, colCount: C,
+        xs, ys,
+        cells,
+        gridMap
+      });
+    }
+
+    tables.sort(function (a, b) { return a.y1 - b.y1; });
+    return tables;
+  }
+
+  function groupItemsToTopDownLines(items) {
+    if (!items || !items.length) return [];
+    const sorted = items.slice().sort(function (a, b) {
+      if (Math.abs(a.cy - b.cy) > 3.5) return a.cy - b.cy;
+      return a.x - b.x;
+    });
+    const groups = [];
+    let cur = [sorted[0]];
+    let lineCy = sorted[0].cy;
+    let avgH = sorted[0].h || 10;
+    for (let i = 1; i < sorted.length; i += 1) {
+      const it = sorted[i];
+      const tol = Math.max(3.5, Math.max(avgH, it.h || 10) * 0.45);
+      if (Math.abs(it.cy - lineCy) <= tol) {
+        cur.push(it);
+        lineCy = (lineCy * (cur.length - 1) + it.cy) / cur.length;
+        avgH = (avgH * (cur.length - 1) + (it.h || 10)) / cur.length;
+      } else {
+        groups.push(cur);
+        cur = [it];
+        lineCy = it.cy;
+        avgH = it.h || 10;
+      }
+    }
+    if (cur.length) groups.push(cur);
+
+    return groups.map(function (lnItems) {
+      lnItems.sort(function (a, b) { return a.x - b.x; });
+      let text = '';
+      for (let j = 0; j < lnItems.length; j += 1) {
+        const c = lnItems[j];
+        if (j === 0) {
+          text += c.str;
+        } else {
+          const prev = lnItems[j - 1];
+          const gap = c.x - (prev.x + (prev.w || 0));
+          const hRef = Math.max(prev.h || 10, c.h || 10);
+          if (gap > hRef * 0.22 && !text.endsWith(' ') && !c.str.startsWith(' ')) {
+            text += ' ' + c.str;
+          } else {
+            text += c.str;
+          }
+        }
+      }
+      const minTop = Math.min.apply(null, lnItems.map(function (it) { return it.yTop; }));
+      return { yTop: minTop, text: text.trim() };
+    }).filter(function (l) { return !!l.text; });
+  }
+
+  /**
+   * 텍스트 아이템(top-down 좌표계)을 감지된 표 격자에 배정하고,
+   * 각 셀 안의 여러 줄을 이어 붙여 본문 텍스트 및 구조화 표 데이터를 복원한다.
+   */
+  function reconstructPageWithTables(itemsTopDown, tables, opts) {
+    const o = opts || {};
+    const pad = o.pad != null ? o.pad : 2;
+    const useExistingCellText = !!o.useExistingCellText;
+    const allItems = Array.isArray(itemsTopDown) ? itemsTopDown : [];
+    const rawTables = Array.isArray(tables) ? tables : [];
+    const freeItems = [];
+
+    if (!useExistingCellText) {
+      for (let ti = 0; ti < rawTables.length; ti += 1) {
+        const t = rawTables[ti];
+        for (let ci = 0; ci < t.cells.length; ci += 1) {
+          t.cells[ci]._items = [];
+          t.cells[ci].text = '';
+          t.cells[ci].avgConf = null;
+        }
+      }
+    }
+
+    for (let i = 0; i < allItems.length; i += 1) {
+      const it = allItems[i];
+      if (!it || typeof it.str !== 'string' || !it.str.length) continue;
+      const cx = typeof it.cx === 'number' ? it.cx : (it.x + (it.w || 0) / 2);
+      const cy = typeof it.cy === 'number' ? it.cy : (it.yTop + (it.h || 0) / 2);
+      let assigned = false;
+      for (let ti = 0; ti < rawTables.length && !assigned; ti += 1) {
+        const t = rawTables[ti];
+        if (cx < t.x1 - pad || cx > t.x2 + pad || cy < t.y1 - pad || cy > t.y2 + pad) continue;
+        for (let ci = 0; ci < t.cells.length; ci += 1) {
+          const cell = t.cells[ci];
+          if (cx >= cell.x1 - pad && cx <= cell.x2 + pad && cy >= cell.y1 - pad && cy <= cell.y2 + pad) {
+            if (!useExistingCellText) cell._items.push(it);
+            assigned = true;
+            break;
+          }
+        }
+      }
+      if (!assigned) freeItems.push(it);
+    }
+
+    if (!useExistingCellText) {
+      for (let ti = 0; ti < rawTables.length; ti += 1) {
+        const t = rawTables[ti];
+        for (let ci = 0; ci < t.cells.length; ci += 1) {
+          const cell = t.cells[ci];
+          if (!cell._items.length) continue;
+          const lines = groupItemsToTopDownLines(cell._items).map(function (l) { return l.text; });
+          cell.text = joinWrappedCellLines(lines);
+          const confItems = cell._items.filter(function (x) { return typeof x.conf === 'number' && !isNaN(x.conf); });
+          cell.avgConf = confItems.length
+            ? confItems.reduce(function (acc, x) { return acc + x.conf; }, 0) / confItems.length
+            : null;
+        }
+      }
+    }
+
+    const keptTables = [];
+    for (let ti = 0; ti < rawTables.length; ti += 1) {
+      const t = rawTables[ti];
+      const nonEmpty = t.cells.filter(function (c) { return c.text && c.text.trim().length > 0; }).length;
+      if (nonEmpty >= 2) {
+        keptTables.push(t);
+      } else if (!useExistingCellText) {
+        for (let ci = 0; ci < t.cells.length; ci += 1) {
+          const arr = t.cells[ci]._items || [];
+          for (let ai = 0; ai < arr.length; ai += 1) freeItems.push(arr[ai]);
+        }
+      }
+    }
+
+    const blocks = [];
+    const freeLines = groupItemsToTopDownLines(freeItems);
+    for (let i = 0; i < freeLines.length; i += 1) {
+      blocks.push({ yTop: freeLines[i].yTop, text: freeLines[i].text });
+    }
+
+    const serializableTables = [];
+    for (let ti = 0; ti < keptTables.length; ti += 1) {
+      const t = keptTables[ti];
+      const rows = [];
+      const rowLines = [];
+      for (let r = 0; r < t.rowCount; r += 1) {
+        const startCells = t.cells
+          .filter(function (c) { return c.r0 === r; })
+          .sort(function (a, b) { return a.c0 - b.c0; });
+        const fullRowTexts = [];
+        for (let c = 0; c < t.colCount; c += 1) {
+          const gc = t.gridMap && t.gridMap[r] ? t.gridMap[r][c] : null;
+          fullRowTexts.push(gc ? (gc.text || '') : '');
+        }
+        const cellsSer = startCells.map(function (c) {
+          return { r0: c.r0, r1: c.r1, c0: c.c0, c1: c.c1, text: c.text || '' };
+        });
+        rows.push({ r, cells: cellsSer, fullRowTexts });
+        if (cellsSer.some(function (c) { return !!c.text; })) {
+          rowLines.push(cellsSer.map(function (c) { return c.text; }).join(' | '));
+        }
+      }
+      serializableTables.push({
+        x1: t.x1, y1: t.y1, x2: t.x2, y2: t.y2,
+        rowCount: t.rowCount, colCount: t.colCount,
+        rows
+      });
+      if (rowLines.length) {
+        blocks.push({ yTop: t.y1, text: rowLines.join('\n') });
+      }
+    }
+
+    blocks.sort(function (a, b) { return a.yTop - b.yTop; });
+    const text = normalizeText(blocks.map(function (b) { return b.text; }).join('\n'));
+    return { text, tables: serializableTables };
+  }
+
+  /**
+   * PDF operatorList에서 벡터 표 테두리 수평/수직 선분(top-down 좌표계)을 추출한다.
+   */
+  function extractPdfVectorSegments(opList, pageHeight, ops) {
+    const hSegs = [];
+    const vSegs = [];
+    if (!opList || !opList.fnArray || !ops) return { hSegs, vSegs };
+
+    const fnArr = opList.fnArray;
+    const argsArr = opList.argsArray || [];
+    const strokeOps = new Set([ops.stroke, ops.closeStroke, ops.fillStroke, ops.eoFillStroke, ops.closeFillStroke, ops.closeEOFillStroke].filter(function (v) { return typeof v === 'number'; }));
+    const fillOnlyOps = new Set([ops.fill, ops.eoFill].filter(function (v) { return typeof v === 'number'; }));
+    const clearOps = new Set([ops.endPath, ops.clip, ops.eoClip].filter(function (v) { return typeof v === 'number'; }));
+
+    function mulMat(m1, m2) {
+      return [
+        m1[0] * m2[0] + m1[2] * m2[1],
+        m1[1] * m2[0] + m1[3] * m2[1],
+        m1[0] * m2[2] + m1[2] * m2[3],
+        m1[1] * m2[2] + m1[3] * m2[3],
+        m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+        m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+      ];
+    }
+
+    let ctm = [1, 0, 0, 1, 0, 0];
+    const ctmStack = [];
+    let pendingLines = [];
+    let pendingRects = [];
+    let curX = 0;
+    let curY = 0;
+    let startX = 0;
+    let startY = 0;
+
+    function toTopDown(x, y) {
+      const px = ctm[0] * x + ctm[2] * y + ctm[4];
+      const py = ctm[1] * x + ctm[3] * y + ctm[5];
+      return { x: px, y: pageHeight - py };
+    }
+
+    function pushSeg(p1, p2) {
+      const dx = Math.abs(p2.x - p1.x);
+      const dy = Math.abs(p2.y - p1.y);
+      if (dy <= 1.5 && dx >= 12) {
+        hSegs.push({ y: (p1.y + p2.y) / 2, x1: Math.min(p1.x, p2.x), x2: Math.max(p1.x, p2.x) });
+      } else if (dx <= 1.5 && dy >= 8) {
+        vSegs.push({ x: (p1.x + p2.x) / 2, y1: Math.min(p1.y, p2.y), y2: Math.max(p1.y, p2.y) });
+      }
+    }
+
+    function commitStroke() {
+      for (let i = 0; i < pendingLines.length; i += 1) {
+        pushSeg(pendingLines[i][0], pendingLines[i][1]);
+      }
+      for (let i = 0; i < pendingRects.length; i += 1) {
+        const rc = pendingRects[i];
+        const p1 = rc[0];
+        const p2 = rc[1];
+        const p3 = rc[2];
+        const p4 = rc[3];
+        pushSeg(p1, p2);
+        pushSeg(p2, p3);
+        pushSeg(p3, p4);
+        pushSeg(p4, p1);
+      }
+      pendingLines = [];
+      pendingRects = [];
+    }
+
+    function commitFillOnly() {
+      // 배경 채우기 사각형은 제외하고 얇은 테두리 사각형만 선분으로 인식한다.
+      for (let i = 0; i < pendingRects.length; i += 1) {
+        const rc = pendingRects[i];
+        const xs = rc.map(function (p) { return p.x; });
+        const ys = rc.map(function (p) { return p.y; });
+        const x1 = Math.min.apply(null, xs);
+        const x2 = Math.max.apply(null, xs);
+        const y1 = Math.min.apply(null, ys);
+        const y2 = Math.max.apply(null, ys);
+        const w = x2 - x1;
+        const h = y2 - y1;
+        if (w >= 12 && h > 0 && h <= 3.5) {
+          hSegs.push({ y: (y1 + y2) / 2, x1, x2 });
+        } else if (h >= 8 && w > 0 && w <= 3.5) {
+          vSegs.push({ x: (x1 + x2) / 2, y1, y2 });
+        }
+      }
+      pendingLines = [];
+      pendingRects = [];
+    }
+
+    function applySubOp(subOp, coords, ciRef) {
+      if (subOp === ops.moveTo) {
+        curX = coords[ciRef.i];
+        curY = coords[ciRef.i + 1];
+        startX = curX;
+        startY = curY;
+        ciRef.i += 2;
+      } else if (subOp === ops.lineTo) {
+        const nx = coords[ciRef.i];
+        const ny = coords[ciRef.i + 1];
+        pendingLines.push([toTopDown(curX, curY), toTopDown(nx, ny)]);
+        curX = nx;
+        curY = ny;
+        ciRef.i += 2;
+      } else if (subOp === ops.curveTo) {
+        curX = coords[ciRef.i + 4];
+        curY = coords[ciRef.i + 5];
+        ciRef.i += 6;
+      } else if (subOp === ops.curveTo2 || subOp === ops.curveTo3) {
+        curX = coords[ciRef.i + 2];
+        curY = coords[ciRef.i + 3];
+        ciRef.i += 4;
+      } else if (subOp === ops.closePath) {
+        pendingLines.push([toTopDown(curX, curY), toTopDown(startX, startY)]);
+        curX = startX;
+        curY = startY;
+      } else if (subOp === ops.rectangle) {
+        const rx = coords[ciRef.i];
+        const ry = coords[ciRef.i + 1];
+        const rw = coords[ciRef.i + 2];
+        const rh = coords[ciRef.i + 3];
+        pendingRects.push([
+          toTopDown(rx, ry),
+          toTopDown(rx + rw, ry),
+          toTopDown(rx + rw, ry + rh),
+          toTopDown(rx, ry + rh)
+        ]);
+        ciRef.i += 4;
+      }
+    }
+
+    for (let i = 0; i < fnArr.length; i += 1) {
+      const fn = fnArr[i];
+      const args = argsArr[i];
+      if (fn === ops.save) {
+        ctmStack.push(ctm.slice());
+      } else if (fn === ops.restore) {
+        if (ctmStack.length) ctm = ctmStack.pop();
+      } else if (fn === ops.transform && args && args.length >= 6) {
+        ctm = mulMat(ctm, args);
+      } else if (fn === ops.constructPath && args && args.length >= 2) {
+        const subOps = args[0] || [];
+        const coords = args[1] || [];
+        const ciRef = { i: 0 };
+        for (let si = 0; si < subOps.length; si += 1) {
+          applySubOp(subOps[si], coords, ciRef);
+        }
+      } else if (fn === ops.moveTo && args && args.length >= 2) {
+        applySubOp(ops.moveTo, args, { i: 0 });
+      } else if (fn === ops.lineTo && args && args.length >= 2) {
+        applySubOp(ops.lineTo, args, { i: 0 });
+      } else if (fn === ops.rectangle && args && args.length >= 4) {
+        applySubOp(ops.rectangle, args, { i: 0 });
+      } else if (fn === ops.closePath) {
+        applySubOp(ops.closePath, [], { i: 0 });
+      } else if (strokeOps.has(fn)) {
+        commitStroke();
+      } else if (fillOnlyOps.has(fn)) {
+        commitFillOnly();
+      } else if (clearOps.has(fn)) {
+        pendingLines = [];
+        pendingRects = [];
+      }
+    }
+
+    return { hSegs, vSegs };
+  }
+
+  /**
+   * 캔버스 이미지에서 표 테두리 선을 검출해 병합 셀 포함 표 격자와 각 셀 잉크 유무를 반환한다.
+   */
+  function detectCanvasTableGrids(canvas) {
+    if (!canvas || !canvas.width || !canvas.height) {
+      return { tables: [], hSegs: [], vSegs: [], darkMask: null };
+    }
+    const W = canvas.width;
+    const H = canvas.height;
+    const ctx = canvas.getContext('2d');
+    const imgData = ctx.getImageData(0, 0, W, H).data;
+    const darkMask = new Uint8Array(W * H);
+    for (let i = 0, p = 0; p < W * H; i += 4, p += 1) {
+      const lum = 0.299 * imgData[i] + 0.587 * imgData[i + 1] + 0.114 * imgData[i + 2];
+      if (lum < 195) darkMask[p] = 1;
+    }
+
+    const minHRun = Math.max(40, Math.round(W * 0.08));
+    const minVRun = Math.max(30, Math.round(H * 0.05));
+
+    // 수평 런 스캔 (2px 갭 허용)
+    const rawH = [];
+    for (let y = 0; y < H; y += 1) {
+      const rowOff = y * W;
+      let x = 0;
+      while (x < W) {
+        if (!darkMask[rowOff + x]) { x += 1; continue; }
+        const start = x;
+        let lastDark = x;
+        while (x < W) {
+          if (darkMask[rowOff + x]) {
+            lastDark = x;
+            x += 1;
+          } else if (x - lastDark <= 2) {
+            x += 1;
+          } else {
+            break;
+          }
+        }
+        if (lastDark - start + 1 >= minHRun) {
+          rawH.push({ y, x1: start, x2: lastDark });
+        }
+      }
+    }
+
+    // 세로로 인접한 수평 런 병합 (두께 8px 이하만 테두리 선분으로 채택)
+    const hGroups = [];
+    for (let i = 0; i < rawH.length; i += 1) {
+      const r = rawH[i];
+      let hit = null;
+      for (let g = hGroups.length - 1; g >= 0; g -= 1) {
+        const grp = hGroups[g];
+        if (r.y - grp.yMax > 2) break;
+        if (Math.min(r.x2, grp.x2) - Math.max(r.x1, grp.x1) > 0) {
+          hit = grp;
+          break;
+        }
+      }
+      if (hit) {
+        hit.yMax = r.y;
+        hit.x1 = Math.min(hit.x1, r.x1);
+        hit.x2 = Math.max(hit.x2, r.x2);
+      } else {
+        hGroups.push({ yMin: r.y, yMax: r.y, x1: r.x1, x2: r.x2 });
+      }
+    }
+    const hSegs = hGroups
+      .filter(function (g) { return (g.yMax - g.yMin + 1) <= 8; })
+      .map(function (g) { return { y: (g.yMin + g.yMax) / 2, x1: g.x1, x2: g.x2 }; });
+
+    // 수직 런 스캔 (2px 갭 허용)
+    const rawV = [];
+    for (let x = 0; x < W; x += 1) {
+      let y = 0;
+      while (y < H) {
+        if (!darkMask[y * W + x]) { y += 1; continue; }
+        const start = y;
+        let lastDark = y;
+        while (y < H) {
+          if (darkMask[y * W + x]) {
+            lastDark = y;
+            y += 1;
+          } else if (y - lastDark <= 2) {
+            y += 1;
+          } else {
+            break;
+          }
+        }
+        if (lastDark - start + 1 >= minVRun) {
+          rawV.push({ x, y1: start, y2: lastDark });
+        }
+      }
+    }
+
+    const vGroups = [];
+    for (let i = 0; i < rawV.length; i += 1) {
+      const r = rawV[i];
+      let hit = null;
+      for (let g = vGroups.length - 1; g >= 0; g -= 1) {
+        const grp = vGroups[g];
+        if (r.x - grp.xMax > 2) break;
+        if (Math.min(r.y2, grp.y2) - Math.max(r.y1, grp.y1) > 0) {
+          hit = grp;
+          break;
+        }
+      }
+      if (hit) {
+        hit.xMax = r.x;
+        hit.y1 = Math.min(hit.y1, r.y1);
+        hit.y2 = Math.max(hit.y2, r.y2);
+      } else {
+        vGroups.push({ xMin: r.x, xMax: r.x, y1: r.y1, y2: r.y2 });
+      }
+    }
+    const vSegs = vGroups
+      .filter(function (g) { return (g.xMax - g.xMin + 1) <= 8; })
+      .map(function (g) { return { x: (g.xMin + g.xMax) / 2, y1: g.y1, y2: g.y2 }; });
+
+    const tables = buildTableGridsFromSegments(hSegs, vSegs, {
+      yTol: 5,
+      xTol: 5,
+      gapTol: 8,
+      endTol: 10,
+      minTableW: Math.round(W * 0.18),
+      minTableH: Math.round(H * 0.04),
+      minCellSize: 16
+    });
+
+    // 각 셀 내부 잉크(문자) 존재 여부 계산
+    for (let ti = 0; ti < tables.length; ti += 1) {
+      const t = tables[ti];
+      for (let ci = 0; ci < t.cells.length; ci += 1) {
+        const cell = t.cells[ci];
+        const x1 = Math.max(0, Math.round(cell.x1 + 4));
+        const x2 = Math.min(W - 1, Math.round(cell.x2 - 4));
+        const y1 = Math.max(0, Math.round(cell.y1 + 4));
+        const y2 = Math.min(H - 1, Math.round(cell.y2 - 4));
+        let darkCount = 0;
+        if (x2 > x1 && y2 > y1) {
+          for (let yy = y1; yy <= y2 && darkCount < 12; yy += 1) {
+            const off = yy * W;
+            for (let xx = x1; xx <= x2; xx += 1) {
+              if (darkMask[off + xx]) {
+                darkCount += 1;
+                if (darkCount >= 12) break;
+              }
+            }
+          }
+        }
+        cell.hasInk = darkCount >= 12;
+      }
+    }
+
+    return { tables, hSegs, vSegs, darkMask };
+  }
+
+  /**
+   * OCR 오인식을 줄이기 위해 검출된 표 영역 안의 긴 격자선만 선택적으로 제거한다.
+   * 수직/수평 ±4px 바깥에 잉크(문자 획)가 있는 픽셀은 건드리지 않는다.
+   */
+  function buildBorderCleanedCanvas(srcCanvas, detected) {
+    const W = srcCanvas.width;
+    const H = srcCanvas.height;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = W;
+    outCanvas.height = H;
+    const octx = outCanvas.getContext('2d');
+    octx.drawImage(srcCanvas, 0, 0);
+    if (!detected || !detected.darkMask || !detected.tables || !detected.tables.length) {
+      return outCanvas;
+    }
+
+    const mask = detected.darkMask;
+    const img = octx.getImageData(0, 0, W, H);
+    const data = img.data;
+    const tables = detected.tables;
+
+    function inAnyTable(x, y) {
+      for (let i = 0; i < tables.length; i += 1) {
+        const t = tables[i];
+        if (x >= t.x1 - 3 && x <= t.x2 + 3 && y >= t.y1 - 3 && y <= t.y2 + 3) return true;
+      }
+      return false;
+    }
+
+    for (let i = 0; i < detected.hSegs.length; i += 1) {
+      const s = detected.hSegs[i];
+      const yMid = Math.round(s.y);
+      const x1 = Math.max(0, Math.round(s.x1));
+      const x2 = Math.min(W - 1, Math.round(s.x2));
+      for (let x = x1; x <= x2; x += 1) {
+        if (!inAnyTable(x, yMid)) continue;
+        const topBright = (yMid - 4 < 0) || !mask[(yMid - 4) * W + x];
+        const botBright = (yMid + 4 >= H) || !mask[(yMid + 4) * W + x];
+        if (!topBright || !botBright) continue;
+        for (let dy = -2; dy <= 2; dy += 1) {
+          const yy = yMid + dy;
+          if (yy < 0 || yy >= H) continue;
+          const p = (yy * W + x) * 4;
+          data[p] = 255;
+          data[p + 1] = 255;
+          data[p + 2] = 255;
+        }
+      }
+    }
+
+    for (let i = 0; i < detected.vSegs.length; i += 1) {
+      const s = detected.vSegs[i];
+      const xMid = Math.round(s.x);
+      const y1 = Math.max(0, Math.round(s.y1));
+      const y2 = Math.min(H - 1, Math.round(s.y2));
+      for (let y = y1; y <= y2; y += 1) {
+        if (!inAnyTable(xMid, y)) continue;
+        const leftBright = (xMid - 4 < 0) || !mask[y * W + (xMid - 4)];
+        const rightBright = (xMid + 4 >= W) || !mask[y * W + (xMid + 4)];
+        if (!leftBright || !rightBright) continue;
+        for (let dx = -2; dx <= 2; dx += 1) {
+          const xx = xMid + dx;
+          if (xx < 0 || xx >= W) continue;
+          const p = (y * W + xx) * 4;
+          data[p] = 255;
+          data[p + 1] = 255;
+          data[p + 2] = 255;
+        }
+      }
+    }
+
+    octx.putImageData(img, 0, 0);
+    return outCanvas;
+  }
+
+  function extractTesseractWords(result) {
+    const data = (result && result.data) || {};
+    let rawWords = [];
+    if (Array.isArray(data.words) && data.words.length) {
+      rawWords = data.words;
+    } else if (Array.isArray(data.lines) && data.lines.length) {
+      data.lines.forEach(function (ln) {
+        if (ln && Array.isArray(ln.words)) rawWords = rawWords.concat(ln.words);
+      });
+    } else if (Array.isArray(data.blocks) && data.blocks.length) {
+      data.blocks.forEach(function (bl) {
+        ((bl && bl.paragraphs) || []).forEach(function (pg) {
+          ((pg && pg.lines) || []).forEach(function (ln) {
+            if (ln && Array.isArray(ln.words)) rawWords = rawWords.concat(ln.words);
+          });
+        });
+      });
+    }
+
+    const words = [];
+    for (let i = 0; i < rawWords.length; i += 1) {
+      const wd = rawWords[i];
+      if (!wd || !wd.bbox) continue;
+      const str = String(wd.text || '').trim();
+      if (!str || /^[|│┃¦]+$/.test(str)) continue;
+      const x0 = wd.bbox.x0 || 0;
+      const y0 = wd.bbox.y0 || 0;
+      const x1 = wd.bbox.x1 || x0;
+      const y1 = wd.bbox.y1 || y0;
+      const w = Math.max(1, x1 - x0);
+      const h = Math.max(1, y1 - y0);
+      words.push({
+        str,
+        x: x0,
+        yTop: y0,
+        w,
+        h,
+        cx: x0 + w / 2,
+        cy: y0 + h / 2,
+        conf: typeof wd.confidence === 'number' ? wd.confidence : null
+      });
+    }
+    return words;
+  }
+
   function ensurePdfWorker() {
     if (global.pdfjsLib && global.pdfjsLib.GlobalWorkerOptions) {
       if (!global.pdfjsLib.GlobalWorkerOptions.workerSrc) {
@@ -145,25 +1069,68 @@
 
     for (let p = 1; p <= pdfDoc.numPages; p += 1) {
       const page = await pdfDoc.getPage(p);
+      const viewport = page.getViewport({ scale: 1.0 });
+      const pageHeight = viewport.height || 0;
       const textContent = await page.getTextContent({ normalizeWhitespace: true });
       const pdfItems = extractPositionedPdfItems(textContent.items);
-      const pageText = normalizeText(reconstructLinesFromPdfItems(textContent.items));
-      const charCount = getCharCount(pageText);
+      let pageText = normalizeText(reconstructLinesFromPdfItems(textContent.items));
+      let charCount = getCharCount(pageText);
+      let pageTables = null;
 
-      // Detect embedded scan images inside PDF pages (e.g. HWP page header + pasted certificate/ID scan image)
+      // Fetch operator list once for both embedded image detection and vector table border extraction
       let hasEmbeddedImage = false;
-      if (imageOpCodes.size > 0 && typeof page.getOperatorList === 'function') {
+      let opList = null;
+      if (typeof page.getOperatorList === 'function') {
         try {
-          const opList = await page.getOperatorList();
+          opList = await page.getOperatorList();
           const fnArr = (opList && opList.fnArray) || [];
-          for (let oi = 0; oi < fnArr.length; oi += 1) {
-            if (imageOpCodes.has(fnArr[oi])) {
-              hasEmbeddedImage = true;
-              break;
+          if (imageOpCodes.size > 0) {
+            for (let oi = 0; oi < fnArr.length; oi += 1) {
+              if (imageOpCodes.has(fnArr[oi])) {
+                hasEmbeddedImage = true;
+                break;
+              }
             }
           }
         } catch (opErr) {
           // ignore operator list errors gracefully
+        }
+      }
+
+      if (opList && pageHeight > 0 && pdfItems.length > 0 && charCount >= 25) {
+        try {
+          const segs = extractPdfVectorSegments(opList, pageHeight, ops);
+          const rawTables = buildTableGridsFromSegments(segs.hSegs, segs.vSegs, {
+            yTol: 2.5,
+            xTol: 2.5,
+            gapTol: 4,
+            endTol: 5,
+            minTableW: 80,
+            minTableH: 25,
+            minCellSize: 7
+          });
+          if (rawTables.length > 0) {
+            const itemsTopDown = pdfItems.map(function (it) {
+              const yTop = pageHeight - it.y - it.h;
+              return {
+                str: it.str,
+                x: it.x,
+                yTop,
+                w: it.w,
+                h: it.h,
+                cx: it.x + it.w / 2,
+                cy: yTop + it.h / 2
+              };
+            });
+            const reconstructed = reconstructPageWithTables(itemsTopDown, rawTables, { pad: 2 });
+            if (reconstructed.tables.length > 0 && getCharCount(reconstructed.text) >= charCount * 0.75) {
+              pageText = reconstructed.text;
+              charCount = getCharCount(pageText);
+              pageTables = reconstructed.tables;
+            }
+          }
+        } catch (tblErr) {
+          // Fall back gracefully to baseline-reconstructed text
         }
       }
 
@@ -181,7 +1148,8 @@
         isScanned,
         isHybridImage,
         ocrApplied: false,
-        pdfItems: charCount >= 25 ? pdfItems : []
+        pdfItems: charCount >= 25 ? pdfItems : [],
+        tables: pageTables
       });
       fullParts.push(pageText ? `[${p}쪽]\n${pageText}` : `[${p}쪽] (텍스트 미감지 - 스캔 이미지 가능)`);
     }
@@ -810,12 +1778,88 @@
         });
 
         const canvas = await renderPdfPageForOcr(doc.pdfDoc, pageObj.pageNumber, opts.maxDim || 2200);
-        const result = await worker.recognize(canvas);
-        // Free canvas memory promptly
+        const canvasH = canvas.height || 0;
+        let detected = { tables: [], hSegs: [], vSegs: [], darkMask: null };
+        try {
+          detected = detectCanvasTableGrids(canvas);
+        } catch (gridErr) {
+          detected = { tables: [], hSegs: [], vSegs: [], darkMask: null };
+        }
+
+        let ocrText = '';
+        let ocrTables = null;
+        let ocrPdfItems = [];
+
+        if (detected.tables.length > 0) {
+          const ocrCanvas = buildBorderCleanedCanvas(canvas, detected);
+          if (typeof worker.setParameters === 'function') {
+            try { await worker.setParameters({ tessedit_pageseg_mode: '6' }); } catch (e) {}
+          }
+          const result = await worker.recognize(ocrCanvas);
+          const words = extractTesseractWords(result);
+          let reconstructed = reconstructPageWithTables(words, detected.tables, { pad: 2 });
+
+          // 표 셀 누락/저신뢰도 보완: 잉크가 있는 빈 셀 또는 신뢰도 55 미만 셀을 개별 크롭 재인식 (최대 40셀)
+          let rescuedAny = false;
+          let rescueCount = 0;
+          for (let ti = 0; ti < detected.tables.length && rescueCount < 40; ti += 1) {
+            const tbl = detected.tables[ti];
+            for (let ci = 0; ci < tbl.cells.length && rescueCount < 40; ci += 1) {
+              const cell = tbl.cells[ci];
+              const needRescue = cell.hasInk && (!cell.text || (typeof cell.avgConf === 'number' && cell.avgConf < 55));
+              const cw = Math.round(cell.x2 - cell.x1 - 4);
+              const ch = Math.round(cell.y2 - cell.y1 - 4);
+              if (!needRescue || cw < 10 || ch < 10) continue;
+              rescueCount += 1;
+              try {
+                const cellRes = await worker.recognize(ocrCanvas, {
+                  rectangle: {
+                    left: Math.round(cell.x1 + 2),
+                    top: Math.round(cell.y1 + 2),
+                    width: cw,
+                    height: ch
+                  }
+                });
+                const rawLines = String((cellRes && cellRes.data && cellRes.data.text) || '').split('\n');
+                const joinedCell = joinWrappedCellLines(rawLines);
+                if (joinedCell && (!cell.text || joinedCell.length >= cell.text.length)) {
+                  cell.text = joinedCell;
+                  rescuedAny = true;
+                }
+              } catch (cellErr) {
+                // ignore single-cell rescue failure
+              }
+            }
+          }
+
+          if (rescuedAny) {
+            reconstructed = reconstructPageWithTables(words, detected.tables, { pad: 2, useExistingCellText: true });
+          }
+
+          if (typeof worker.setParameters === 'function') {
+            try { await worker.setParameters({ tessedit_pageseg_mode: '3' }); } catch (e) {}
+          }
+          ocrCanvas.width = 0;
+          ocrCanvas.height = 0;
+
+          ocrText = reconstructed.text || normalizeText((result && result.data && result.data.text) || '');
+          ocrTables = reconstructed.tables && reconstructed.tables.length ? reconstructed.tables : null;
+          ocrPdfItems = words.map(function (wd) {
+            return { str: wd.str, x: wd.x, y: canvasH - wd.yTop - wd.h, w: wd.w, h: wd.h };
+          });
+        } else {
+          const result = await worker.recognize(canvas);
+          const words = extractTesseractWords(result);
+          ocrText = normalizeText((result && result.data && result.data.text) || '');
+          ocrPdfItems = words.map(function (wd) {
+            return { str: wd.str, x: wd.x, y: canvasH - wd.yTop - wd.h, w: wd.w, h: wd.h };
+          });
+        }
+
+        // Free canvas memory ONLY after grid detection & cell rescue complete
         canvas.width = 0;
         canvas.height = 0;
 
-        const ocrText = normalizeText((result && result.data && result.data.text) || '');
         const ocrChars = getCharCount(ocrText);
         const existingText = pageObj.text || '';
         const wasHybrid = !!pageObj.isHybridImage;
@@ -827,6 +1871,14 @@
         } else if (ocrChars > 0 || opts.forceAll) {
           pageObj.text = ocrText || existingText;
           pageObj.charCount = getCharCount(pageObj.text);
+        }
+        if (ocrTables && ocrTables.length) {
+          pageObj.tables = Array.isArray(pageObj.tables) && pageObj.tables.length
+            ? pageObj.tables.concat(ocrTables)
+            : ocrTables;
+        }
+        if ((!Array.isArray(pageObj.pdfItems) || !pageObj.pdfItems.length) && ocrPdfItems.length) {
+          pageObj.pdfItems = ocrPdfItems;
         }
         pageObj.ocrApplied = true;
         pageObj.isHybridImage = false;
@@ -858,6 +1910,11 @@
     runOcrOnPdfDoc,
     decodeHwpParaText,
     decodeHwpSectionStream,
-    normalizeText
+    normalizeText,
+    joinWrappedCellLines,
+    buildTableGridsFromSegments,
+    reconstructPageWithTables,
+    detectCanvasTableGrids,
+    extractPdfVectorSegments
   };
 })(window);
