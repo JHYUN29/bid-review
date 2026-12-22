@@ -33,7 +33,6 @@
           🔒 100% 브라우저 로컬 분석 · 외부 전송 없음
         </span>
         <button type="button" id="btnLoadSample" class="btn btn-primary btn-sm">샘플 데이터 체험</button>
-        <button type="button" id="btnOpenDeploy" class="btn btn-outline btn-sm">배포 가이드</button>
         <button type="button" id="btnResetAll" class="btn btn-ghost btn-sm">초기화</button>
       </div>
     </div>
@@ -444,30 +443,6 @@
   <footer class="app-footer no-print">
     <p>입찰·제안서류 로컬 검토기 · 모든 문서는 브라우저 메모리에서만 처리되며 서버에 저장되지 않습니다. 최종 제출 전 반드시 원본 서류와 공고문·제안요청서를 육안으로 최종 확인하세요.</p>
   </footer>
-
-  <!-- 배포 가이드 모달 -->
-  <div id="deployModal" class="modal no-print" hidden role="dialog" aria-modal="true" aria-labelledby="deployModalTitle">
-    <div class="modal-backdrop" id="deployModalBackdrop"></div>
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3 id="deployModalTitle">어디서든 열리는 HTML 주소로 배포하기</h3>
-        <button type="button" id="btnCloseDeploy" class="btn btn-ghost btn-sm">닫기 ✕</button>
-      </div>
-      <div class="modal-body">
-        <p>이 프로젝트는 별도 서버가 필요 없는 정적 웹 문서이므로, 무료 호스팅에 올리면 <strong>HTTPS 주소 하나로 PC·모바일 어디서든</strong> 열 수 있습니다.</p>
-        <ol class="deploy-steps">
-          <li><strong>Netlify Drop (가장 빠름 · 1분)</strong><br>
-            <code>https://app.netlify.com/drop</code> 접속 → 이 프로젝트 폴더 전체를 끌어다 놓기 → 즉시 고유 주소 발급!</li>
-          <li><strong>GitHub Pages (영구 무료 주소)</strong><br>
-            GitHub 저장소에 모든 파일 업로드 → Settings → Pages → Branch: <code>main</code> / <code>/(root)</code> 저장 → <code>https://아이디.github.io/저장소명/</code> 주소 생성</li>
-          <li><strong>Cloudflare Pages</strong><br>
-            Dashboard → Workers &amp; Pages → Direct Upload 로 폴더 업로드</li>
-          <li><strong>로컬 직접 열기</strong><br>
-            <code>index.html</code> 파일을 Chrome/Edge 브라우저로 더블클릭해도 바로 동작합니다. (자세한 내용은 폴더 내 <code>DEPLOY.md</code> 참고)</li>
-        </ol>
-      </div>
-    </div>
-  </div>
 
   <!-- 토스트 알림 -->
   <div id="toast" class="toast no-print" hidden></div>

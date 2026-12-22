@@ -1419,15 +1419,21 @@
       e.target.value = '';
     });
 
-    // 배포 가이드 모달
-    el('btnOpenDeploy').addEventListener('click', function () { el('deployModal').hidden = false; });
-    el('btnCloseDeploy').addEventListener('click', function () { el('deployModal').hidden = true; });
-    el('deployModalBackdrop').addEventListener('click', function () { el('deployModal').hidden = true; });
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && !el('deployModal').hidden) {
-        el('deployModal').hidden = true;
-      }
-    });
+    // 배포 가이드 모달 (요소 존재 시에만 바인딩)
+    const deployModalEl = el('deployModal');
+    if (deployModalEl) {
+      const btnOpenDeploy = el('btnOpenDeploy');
+      const btnCloseDeploy = el('btnCloseDeploy');
+      const deployBackdrop = el('deployModalBackdrop');
+      if (btnOpenDeploy) btnOpenDeploy.addEventListener('click', function () { deployModalEl.hidden = false; });
+      if (btnCloseDeploy) btnCloseDeploy.addEventListener('click', function () { deployModalEl.hidden = true; });
+      if (deployBackdrop) deployBackdrop.addEventListener('click', function () { deployModalEl.hidden = true; });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && !deployModalEl.hidden) {
+          deployModalEl.hidden = true;
+        }
+      });
+    }
 
     // KPI 카드 클릭 필터
     document.querySelectorAll('[data-kpi-filter]').forEach(function (btn) {
