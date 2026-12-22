@@ -890,30 +890,164 @@
     return forms.slice(0, 15);
   }
 
+  function parseKoreanYearMonthEnd(str) {
+    if (!str) return null;
+    const m = String(str).match(/(20\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*월?(?!\s*[.\-\/일]?\s*\d)/);
+    if (!m) return null;
+    const year = parseInt(m[1], 10);
+    const month = parseInt(m[2], 10);
+    if (month < 1 || month > 12) return null;
+    // Last day of that month
+    const dt = new Date(year, month, 0);
+    const pad = function (n) { return String(n).padStart(2, '0'); };
+    return {
+      year: dt.getFullYear(),
+      month: dt.getMonth() + 1,
+      day: dt.getDate(),
+      iso: `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`,
+      timestamp: dt.getTime(),
+      raw: m[0],
+      isMonthOnly: true
+    };
+  }
+
+  function extractQuantEvalSection(text) {
+    if (!text) return { found: false, title: '', text: '' };
+    const lines = text.split('\n');
+    const startRe = /^\s*(?:\d+[.\)]|[가-하]\.|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]\.|[①-⑮]|[■□●○\-·*]|\|)?\s*(?:정량(?:적)?\s*평가(?:\s*기준|\s*항목|\s*지표|\s*방법)?|계량\s*평가|객관적\s*지표)(?:\s|$|[:：\|\(\[])/;
+    const stopRe = /^\s*(?:\d+[.\)]|[가-하]\.|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]\.|[①-⑮]|[■□●○\-·*]|\|)?\s*(?:정성(?:적)?\s*평가|정성(?:적)?\s*제안서|가격\s*평가|협상\s*(?:대상자|절차|기준)|계약\s*체결|유의\s*사항|제안서\s*(?:작성\s*요령|효력)|별지\s*서식)(?:\s|$|[:：\|\(\[])/;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (!trimmed || !startRe.test(trimmed)) continue;
+      // Avoid table-of-contents lines ending with page number dots
+      if (/\.{3,}\s*\d+\s*$/.test(trimmed)) continue;
+
+      const collected = [lines[i]];
+      let totalLen = lines[i].length;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const nextTrim = lines[j].trim();
+        if (nextTrim && stopRe.test(nextTrim)) break;
+        collected.push(lines[j]);
+        totalLen += lines[j].length + 1;
+        if (totalLen >= 3500) break;
+      }
+      const slice = collected.join('\n').trim();
+      if (slice.length >= 25) {
+        return {
+          found: true,
+          title: normalizeSpace(trimmed).slice(0, 80),
+          text: slice
+        };
+      }
+    }
+    return { found: false, title: '', text: '' };
+  }
+
+  function extractQuantPageLimit(text) {
+    const lines = (text || '').split('\n');
+    const otherPageLimits = [];
+    const seenOther = new Set();
+    let maxPages = null;
+    let pageLimitEvidence = '';
+    let pageLimitNote = '';
+
+    const quantRe = /정량(?:적)?\s*(?:제안서|평가\s*(?:자료|서류)|부문)?/;
+    const otherTypeRe = /(발표\s*자료|발표\s*용|PT|프리젠테이션|프레젠테이션|정성(?:적)?\s*(?:제안서|평가)?|기술\s*제안서|요약서|제안\s*요약)/i;
+    const noLimitRe = /(?:분량\s*)?(?:제한\s*없음|제한없음|쪽수\s*제한\s*없음|페이지\s*제한\s*없음|분량\s*자유)/;
+    const numLimitRe = /(\d{1,3})\s*(?:쪽|페이지|매|p)\s*(?:이내|내외|미만)/i;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = normalizeSpace(lines[i]);
+      if (!line) continue;
+
+      const hasQuant = quantRe.test(line);
+      const otherMatch = line.match(otherTypeRe);
+      const numMatch = line.match(numLimitRe);
+
+      // Collect non-정량 page limits (발표자료/정성제안서/요약서) separately as reference only
+      if (otherMatch && numMatch) {
+        const label = `${otherMatch[1].replace(/\s+/g, '')} ${numMatch[0]}`;
+        if (!seenOther.has(label)) {
+          seenOther.add(label);
+          otherPageLimits.push(label);
+        }
+      }
+
+      // Check explicit "정량제안서 분량 제한 없음"
+      if (hasQuant && noLimitRe.test(line)) {
+        maxPages = null;
+        pageLimitNote = '제한 없음';
+        pageLimitEvidence = line.slice(0, 120);
+        continue;
+      }
+
+      // STRICT: Only accept a numeric page limit when the SAME line explicitly names 정량제안서
+      // and does NOT belong to 발표자료 / 정성제안서 / 요약서 / PT
+      if (hasQuant && !otherMatch && numMatch && maxPages == null && pageLimitNote !== '제한 없음') {
+        maxPages = parseInt(numMatch[1], 10);
+        pageLimitEvidence = line.slice(0, 120);
+      }
+    }
+
+    return {
+      maxPages,
+      pageLimitNote: pageLimitNote || (maxPages ? `${maxPages}쪽 이내` : '제한 없음 (또는 미명시)'),
+      pageLimitEvidence,
+      otherPageLimits
+    };
+  }
+
   function extractRfpCriteria(docs) {
     const text = combineDocsText(docs);
+    const quantSection = extractQuantEvalSection(text);
+    const evalText = quantSection.found ? quantSection.text : text;
 
-    const projectName = firstMatchGroup(text, [
-      /(?:사\s*업\s*명|용\s*역\s*명|과\s*업\s*명|건\s*명)\s*[:：]\s*([^\n]{3,90})/
-    ]);
-    const agency = firstMatchGroup(text, [
-      /(?:발\s*주\s*기\s*관|수\s*요\s*기\s*관|주\s*관\s*기\s*관)\s*[:：]\s*([^\n]{2,50})/
-    ]);
-    const budget = firstMatchGroup(text, [
-      /(?:사\s*업\s*예\s*산|소\s*요\s*예\s*산|추\s*정\s*가\s*격|사\s*업\s*비)\s*[:：]\s*([^\n]{3,45})/
-    ]);
-    const duration = firstMatchGroup(text, [
-      /(?:사\s*업\s*기\s*간|용\s*역\s*기\s*간|과\s*업\s*기\s*간)\s*[:：]\s*([^\n]{3,50})/
-    ]);
+    let projectName = extractFieldValue(text, [
+      '사\\s*업\\s*명',
+      '용\\s*역\\s*명',
+      '과\\s*업\\s*명',
+      '공\\s*고\\s*명',
+      '건\\s*명'
+    ], { minLen: 3, maxLen: 95 });
+    if (!projectName) {
+      const topSlice = text.slice(0, 1000);
+      const quoted = topSlice.match(/[「『“"]([^」』”"\n]{4,80}(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅|시스템|플랫폼)[^」』”"\n]{0,30})[」』”"]/);
+      if (quoted && quoted[1]) projectName = normalizeSpace(quoted[1]);
+    }
 
-    const quantScoreMatch = text.match(/정량(?:적|평가)?\s*(?:평가|부문|제안서)?[^\n]{0,20}?(\d{1,2})\s*점/);
+    let agency = extractFieldValue(text, [
+      '발\\s*주\\s*기\\s*관',
+      '수\\s*요\\s*기\\s*관',
+      '주\\s*관\\s*기\\s*관',
+      '발\\s*주\\s*처',
+      '수\\s*요\\s*처',
+      '시\\s*행\\s*기\\s*관'
+    ], { minLen: 2, maxLen: 55 });
+
+    const budget = extractFieldValue(text, [
+      '사\\s*업\\s*예\\s*산',
+      '소\\s*요\\s*예\\s*산',
+      '추\\s*정\\s*가\\s*격',
+      '기\\s*초\\s*금\\s*액',
+      '사\\s*업\\s*비',
+      '배\\s*정\\s*예\\s*산'
+    ], { minLen: 3, maxLen: 50 });
+
+    const duration = extractFieldValue(text, [
+      '사\\s*업\\s*기\\s*간',
+      '용\\s*역\\s*기\\s*간',
+      '과\\s*업\\s*기\\s*간',
+      '수\\s*행\\s*기\\s*간'
+    ], { minLen: 3, maxLen: 55 });
+
+    const quantScoreMatch = evalText.match(/정량(?:적|평가)?\s*(?:평가|부문|제안서)?[^\n]{0,20}?(\d{1,2})\s*점/)
+      || text.match(/정량(?:적|평가)?\s*(?:평가|부문|제안서)?[^\n]{0,20}?(\d{1,2})\s*점/);
     const quantTotalScore = quantScoreMatch ? parseFloat(quantScoreMatch[1]) : null;
 
-    // 1. 목차 및 작성형식 (toc)
-    let maxPages = null;
-    const pageLimitMatch = text.match(/(?:정량(?:적)?\s*제안서|분량|쪽수|페이지)[^\n]{0,35}?(\d{1,3})\s*(?:쪽|페이지|매|p)\s*이내/i)
-      || text.match(/(\d{1,3})\s*(?:쪽|페이지)\s*이내/i);
-    if (pageLimitMatch) maxPages = parseInt(pageLimitMatch[1], 10);
+    // 1. 목차 및 작성형식 (toc) — STRICT page limit detection (excludes 발표자료/정성제안서!)
+    const pageLimitInfo = extractQuantPageLimit(text);
+    const maxPages = pageLimitInfo.maxPages;
 
     const paperSizeMatch = text.match(/(A4|A3|B4)\s*(?:규격|용지|크기)?/i);
     const paperSize = paperSizeMatch ? paperSizeMatch[1].toUpperCase() : '';
@@ -959,7 +1093,7 @@
         enabled: true,
         checkType: 'page_limit',
         params: { maxPages },
-        evidence: pageLimitMatch ? extractSnippet(text, pageLimitMatch.index, 80) : ''
+        evidence: pageLimitInfo.pageLimitEvidence || ''
       });
     }
 
@@ -979,9 +1113,11 @@
     }
 
     // 2. 참여인력 (personnel)
-    const personnelScore = extractScoreNear(text, /(?:참여인력|투입인력|기술인력|전문인력)/);
-    const pmHit = findFirstKeyword(text, ['PM', '사업책임자', '프로젝트 매니저', '특급기술자', '특급']);
-    const personnelSection = extractSectionSlice(text, [/(?:참여인력|투입인력|인력\s*구성|기술인력)/], 1800);
+    const personnelScore = extractScoreNear(evalText, /(?:참여인력|투입인력|기술인력|전문인력)/)
+      || extractScoreNear(text, /(?:참여인력|투입인력|기술인력|전문인력)/);
+    const pmHit = findFirstKeyword(evalText, ['PM', '사업책임자', '프로젝트 매니저', '특급기술자', '특급'])
+      || findFirstKeyword(text, ['PM', '사업책임자', '프로젝트 매니저', '특급기술자', '특급']);
+    const personnelSection = extractSectionSlice(evalText, [/(?:참여인력|투입인력|인력\s*구성|기술인력)/], 1800);
     const personnelDocDefs = [
       { title: '참여인력 총괄표 (조직도/투입계획)', kw: ['참여인력 총괄', '인력 총괄표', '투입인력 현황', '참여인력 현황', '총괄표'], always: true },
       { title: '참여인력 이력사항', kw: ['이력사항', '개인별 이력', '참여인력 이력'], always: true },
@@ -994,7 +1130,7 @@
 
     for (let i = 0; i < personnelDocDefs.length; i += 1) {
       const pd = personnelDocDefs[i];
-      const hit = findFirstKeyword(personnelSection, pd.kw) || findFirstKeyword(text, pd.kw);
+      const hit = findFirstKeyword(personnelSection, pd.kw) || findFirstKeyword(evalText, pd.kw) || findFirstKeyword(text, pd.kw);
       if (!hit && !pd.always) continue;
       items.push({
         id: makeId('rfp_per'),
@@ -1024,13 +1160,40 @@
     }
 
     // 3. 실적 (performance)
-    const performanceScore = extractScoreNear(text, /(?:수행실적|유사실적|사업실적)/);
-    let recentYears = null;
-    const recentMatch = text.match(/최근\s*(\d{1,2})\s*년\s*(?:이내|간)?[^\n]{0,30}(?:실적|완료|사업|용역)/)
-      || text.match(/(?:실적|수행실적|유사실적)[^\n]{0,40}최근\s*(\d{1,2})\s*년/);
-    if (recentMatch) recentYears = parseInt(recentMatch[1], 10);
+    const performanceScore = extractScoreNear(evalText, /(?:수행실적|유사실적|사업실적)/)
+      || extractScoreNear(text, /(?:수행실적|유사실적|사업실적)/);
 
-    const amountThresholdMatch = text.match(/(?:추정가격|사업예산|사업비)\s*(?:대비\s*)?(\d{2,3}\s*%)/)
+    const periodPatterns = [
+      /(?:제출\s*마감일|입찰\s*마감일|접수\s*마감일|공고일|기준일)[^\n]{0,35}?(\d{1,2})\s*년\s*(?:이내|간)/,
+      /최근\s*(\d{1,2})\s*년\s*(?:이내|간)?[^\n]{0,35}(?:실적|완료|종료|준공|사업|용역)/,
+      /(?:실적|수행실적|유사실적)[^\n]{0,45}(?:최근\s*)?(\d{1,2})\s*년\s*(?:이내|간)/,
+      /(\d{1,2})\s*년\s*이내[^\n]{0,35}(?:완료|종료|준공|실적)/
+    ];
+    let recentYears = null;
+    let recentMatch = null;
+    let recentSource = evalText;
+    for (let i = 0; i < periodPatterns.length; i += 1) {
+      const m = evalText.match(periodPatterns[i]);
+      if (m) { recentMatch = m; recentYears = parseInt(m[1], 10); recentSource = evalText; break; }
+    }
+    if (!recentMatch && evalText !== text) {
+      for (let i = 0; i < periodPatterns.length; i += 1) {
+        const m = text.match(periodPatterns[i]);
+        if (m) { recentMatch = m; recentYears = parseInt(m[1], 10); recentSource = text; break; }
+      }
+    }
+
+    const recentSnippet = recentMatch ? extractSnippet(recentSource, recentMatch.index, 100) : '';
+    let periodBase = 'deadline';
+    if (recentSnippet) {
+      if (/마감일/.test(recentSnippet)) periodBase = 'deadline';
+      else if (/공고일/.test(recentSnippet)) periodBase = 'noticeDate';
+    }
+    const baseLabel = periodBase === 'deadline' ? '제출마감일' : '공고일';
+
+    const amountThresholdMatch = evalText.match(/(?:추정가격|사업예산|사업비)\s*(?:대비\s*)?(\d{2,3}\s*%)/)
+      || evalText.match(/(?:단일\s*건|건당)\s*([0-9,\.]+\s*(?:억|천만|백만)?원\s*이상)/)
+      || text.match(/(?:추정가격|사업예산|사업비)\s*(?:대비\s*)?(\d{2,3}\s*%)/)
       || text.match(/(?:단일\s*건|건당)\s*([0-9,\.]+\s*(?:억|천만|백만)?원\s*이상)/);
 
     const perfDocDefs = [
@@ -1041,7 +1204,7 @@
 
     for (let i = 0; i < perfDocDefs.length; i += 1) {
       const pf = perfDocDefs[i];
-      const hit = findFirstKeyword(text, pf.kw);
+      const hit = findFirstKeyword(evalText, pf.kw) || findFirstKeyword(text, pf.kw);
       if (!hit && !pf.always) continue;
       items.push({
         id: makeId('rfp_perf'),
@@ -1060,20 +1223,22 @@
       items.push({
         id: makeId('rfp_perf'),
         category: 'performance',
-        title: `실적 인정기간 기준 (최근 ${recentYears}년 이내)`,
-        requirement: `제출된 사업실적의 수행·완료 연도가 기준일 대비 최근 ${recentYears}년 이내여야 합니다.${amountThresholdMatch ? ` (금액 기준: ${amountThresholdMatch[1]})` : ''}`,
+        title: `실적 인정기간 기준 (${baseLabel} 기준 ${recentYears}년 이내)`,
+        requirement: `${baseLabel}로부터 각 실적의 종료일(완료일)이 ${recentYears}년 이내여야 합니다.${amountThresholdMatch ? ` (금액 기준: ${amountThresholdMatch[1]})` : ''}`,
         requiredLevel: '필수',
         enabled: true,
         checkType: 'performance_period',
-        params: { recentYears },
-        evidence: recentMatch ? extractSnippet(text, recentMatch.index, 90) : ''
+        params: { recentYears, periodBase },
+        evidence: recentSnippet
       });
     }
 
     // 4. 경영현황 (financial)
-    const financialScore = extractScoreNear(text, /(?:경영상태|신용평가|경영현황)/);
-    const creditHit = findFirstKeyword(text, ['신용평가등급확인서', '신용평가등급', '기업신용평가']);
-    const finValidityRequired = /유효기간\s*내|공고일\s*이전.*평가/.test(text);
+    const financialScore = extractScoreNear(evalText, /(?:경영상태|신용평가|경영현황)/)
+      || extractScoreNear(text, /(?:경영상태|신용평가|경영현황)/);
+    const creditHit = findFirstKeyword(evalText, ['신용평가등급확인서', '신용평가등급', '기업신용평가'])
+      || findFirstKeyword(text, ['신용평가등급확인서', '신용평가등급', '기업신용평가']);
+    const finValidityRequired = /유효기간\s*내|공고일\s*이전.*평가/.test(evalText || text);
 
     items.push({
       id: makeId('rfp_fin'),
@@ -1103,7 +1268,8 @@
     });
 
     // 5. 기타 (etc) — 신인도, 가점, 별지서식
-    const etcScore = extractScoreNear(text, /(?:신인도|행정처분|가점)/);
+    const etcScore = extractScoreNear(evalText, /(?:신인도|행정처분|가점)/)
+      || extractScoreNear(text, /(?:신인도|행정처분|가점)/);
     const etcFixedDefs = [
       { title: '행정처분확인서 / 신인도 증빙', kw: ['행정처분확인서', '부정당업자', '제재처분', '신인도'], matchKw: ['행정처분확인서', '행정처분 확인서', '부정당업자', '제재처분 확인서', '부정당업자 제재'] },
       { title: '청렴·보안·입찰 관련 서약서', kw: ['서약서', '보안서약서', '청렴서약서', '확약서'] },
@@ -1112,7 +1278,7 @@
 
     for (let i = 0; i < etcFixedDefs.length; i += 1) {
       const ed = etcFixedDefs[i];
-      const hit = findFirstKeyword(text, ed.kw);
+      const hit = findFirstKeyword(evalText, ed.kw) || findFirstKeyword(text, ed.kw);
       if (!hit) continue;
       items.push({
         id: makeId('rfp_etc'),
@@ -1130,7 +1296,6 @@
     const forms = extractRfpForms(text);
     for (let i = 0; i < forms.length; i += 1) {
       const f = forms[i];
-      // Add quantitative-relevant form checks automatically
       if (/일반현황|인력|실적|경영|신용|재무|신인도|행정처분|서약|확약|동의|참가|자본금|매출/.test(f.title)) {
         items.push({
           id: makeId('rfp_form'),
@@ -1156,10 +1321,13 @@
         duration,
         quantTotalScore,
         maxPages,
+        pageLimitNote: pageLimitInfo.pageLimitNote,
+        otherPageLimits: pageLimitInfo.otherPageLimits,
         paperSize,
         separateRule,
         blindRule,
         recentYears,
+        periodBase,
         amountThreshold: amountThresholdMatch ? amountThresholdMatch[1] : '',
         scores: {
           personnel: personnelScore,
@@ -1168,6 +1336,7 @@
           etc: etcScore
         }
       },
+      quantSection,
       forms,
       items,
       hasContent: text.length > 0
@@ -1176,6 +1345,7 @@
 
   global.BidReview.CriteriaExtractor = {
     parseKoreanDate,
+    parseKoreanYearMonthEnd,
     extractAllDates,
     extractSnippet,
     extractNoticeCriteria,

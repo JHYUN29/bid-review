@@ -318,24 +318,68 @@
     contentEl.hidden = false;
 
     const m = crit.metadata || {};
-    const metaCards = [
-      { label: '사업명', value: m.projectName || '미감지' },
-      { label: '발주기관', value: m.agency || '미감지' },
-      { label: '사업예산', value: m.budget || '미감지' },
-      { label: '사업기간', value: m.duration || '미감지' },
-      { label: '정량평가 총점', value: m.quantTotalScore != null ? `${m.quantTotalScore}점` : '미감지' },
-      { label: '분량 제한', value: m.maxPages ? `${m.maxPages}쪽 이내` : '미명시' },
-      { label: '실적 인정기간', value: m.recentYears ? `최근 ${m.recentYears}년 이내` : '미명시' },
-      { label: '작성 규격/분리', value: `${m.paperSize || 'A4'}${m.separateRule ? ' · 정량/정성 분리' : ''}${m.blindRule ? ' · 익명 유의' : ''}` }
-    ];
-    el('rfpMetaGrid').innerHTML = metaCards.map(function (c) {
-      return `
-        <div class="meta-cell">
-          <div class="meta-cell-label">${escapeHtml(c.label)}</div>
-          <div class="meta-cell-value">${escapeHtml(c.value)}</div>
-        </div>
-      `;
-    }).join('');
+    const otherLimitsNote = (m.otherPageLimits && m.otherPageLimits.length)
+      ? `<div class="crit-evidence">참고(정량 제외): ${escapeHtml(m.otherPageLimits.join(' · '))}</div>`
+      : '';
+    const periodBaseVal = m.periodBase || 'deadline';
+
+    el('rfpMetaGrid').innerHTML = `
+      <div class="meta-cell">
+        <div class="meta-cell-label">사업명</div>
+        <input type="text" class="meta-input" data-rfp-meta-key="projectName" value="${escapeHtml(m.projectName || '')}" placeholder="직접 입력 가능">
+      </div>
+      <div class="meta-cell">
+        <div class="meta-cell-label">발주기관</div>
+        <input type="text" class="meta-input" data-rfp-meta-key="agency" value="${escapeHtml(m.agency || '')}" placeholder="직접 입력 가능">
+      </div>
+      <div class="meta-cell">
+        <div class="meta-cell-label">사업예산</div>
+        <input type="text" class="meta-input" data-rfp-meta-key="budget" value="${escapeHtml(m.budget || '')}" placeholder="직접 입력 가능">
+      </div>
+      <div class="meta-cell">
+        <div class="meta-cell-label">사업기간</div>
+        <input type="text" class="meta-input" data-rfp-meta-key="duration" value="${escapeHtml(m.duration || '')}" placeholder="직접 입력 가능">
+      </div>
+      <div class="meta-cell">
+        <div class="meta-cell-label">정량평가 총점</div>
+        <input type="text" class="meta-input" data-rfp-meta-key="quantTotalScore" value="${m.quantTotalScore != null ? escapeHtml(m.quantTotalScore) : ''}" placeholder="예: 20">
+      </div>
+      <div class="meta-cell">
+        <div class="meta-cell-label">정량제안서 분량 제한 (쪽)</div>
+        <input type="number" class="meta-input" min="1" max="500" data-rfp-meta-key="maxPages" value="${m.maxPages ? escapeHtml(m.maxPages) : ''}" placeholder="제한 없음">
+        ${otherLimitsNote}
+      </div>
+      <div class="meta-cell">
+        <div class="meta-cell-label">실적 인정기간 (년 이내)</div>
+        <input type="number" class="meta-input" min="1" max="20" data-rfp-meta-key="recentYears" value="${m.recentYears ? escapeHtml(m.recentYears) : ''}" placeholder="예: 5">
+      </div>
+      <div class="meta-cell">
+        <div class="meta-cell-label">실적 종료일 기준일</div>
+        <select class="meta-input" data-rfp-meta-key="periodBase">
+          <option value="deadline" ${periodBaseVal === 'deadline' ? 'selected' : ''}>제출마감일 기준</option>
+          <option value="noticeDate" ${periodBaseVal === 'noticeDate' ? 'selected' : ''}>공고일 기준</option>
+        </select>
+        <div class="crit-evidence">${escapeHtml((m.paperSize || 'A4') + (m.separateRule ? ' · 정량/정성 분리' : '') + (m.blindRule ? ' · 익명 유의' : ''))}</div>
+      </div>
+    `;
+
+    const rfpSecBox = el('rfpSourceSectionBox');
+    const rfpSecSum = el('rfpSourceSectionSummary');
+    const rfpSecPre = el('rfpSourceSectionText');
+    const qSec = crit.quantSection || { found: false, title: '', text: '' };
+    if (rfpSecBox && rfpSecSum && rfpSecPre) {
+      if (qSec.found) {
+        rfpSecBox.className = 'callout callout-info';
+        rfpSecSum.textContent = `제안요청서 내 정량평가 기준 영역 감지: "${qSec.title}" (클릭하여 원문 확인)`;
+        rfpSecPre.textContent = qSec.text;
+        rfpSecBox.open = false;
+      } else {
+        rfpSecBox.className = 'callout callout-warn';
+        rfpSecSum.textContent = '⚠ 정량평가 기준표를 별도 제목으로 분리하지 못해 전체 문서에서 추출했습니다 (위 입력칸에서 직접 수정 가능)';
+        rfpSecPre.textContent = '제안요청서의 "정량평가 기준" 표가 스캔 이미지이거나 제목 형식이 다를 수 있습니다. 분량 제한·실적 인정기간을 확인해 주세요.';
+        rfpSecBox.open = false;
+      }
+    }
 
     const formsBox = el('rfpFormsBox');
     const hasForms = crit.forms && crit.forms.length > 0;
@@ -1113,6 +1157,77 @@
           state.noticeCriteria.metadata.noticeDate = CriteriaExtractor.parseKoreanDate(val);
         } else {
           state.noticeCriteria.metadata[key] = val;
+        }
+        runReview(true);
+        return;
+      }
+      if (t.matches('[data-rfp-meta-key]') && state.rfpCriteria) {
+        const key = t.getAttribute('data-rfp-meta-key');
+        const val = t.value.trim();
+        state.rfpCriteria.metadata = state.rfpCriteria.metadata || {};
+        if (key === 'maxPages') {
+          const n = parseInt(val, 10);
+          const pages = isNaN(n) || n <= 0 ? null : n;
+          state.rfpCriteria.metadata.maxPages = pages;
+          const idx = state.rfpCriteria.items.findIndex(function (it) { return it.checkType === 'page_limit'; });
+          if (pages == null) {
+            if (idx >= 0) state.rfpCriteria.items.splice(idx, 1);
+          } else if (idx >= 0) {
+            state.rfpCriteria.items[idx].title = `제출 분량 제한 (${pages}쪽 이내)`;
+            state.rfpCriteria.items[idx].requirement = `정량제안서 전체 페이지 수가 ${pages}쪽 이내여야 합니다.`;
+            state.rfpCriteria.items[idx].params = { maxPages: pages };
+            state.rfpCriteria.items[idx].enabled = true;
+          } else {
+            state.rfpCriteria.items.push({
+              id: `custom_rfp_limit_${Date.now()}`,
+              category: 'toc',
+              title: `제출 분량 제한 (${pages}쪽 이내)`,
+              requirement: `정량제안서 전체 페이지 수가 ${pages}쪽 이내여야 합니다.`,
+              requiredLevel: '필수',
+              enabled: true,
+              checkType: 'page_limit',
+              params: { maxPages: pages },
+              evidence: '사용자 직접 설정'
+            });
+          }
+          renderRfpCriteria();
+        } else if (key === 'recentYears' || key === 'periodBase') {
+          if (key === 'recentYears') {
+            const y = parseInt(val, 10);
+            state.rfpCriteria.metadata.recentYears = isNaN(y) || y <= 0 ? null : y;
+          } else {
+            state.rfpCriteria.metadata.periodBase = val === 'noticeDate' ? 'noticeDate' : 'deadline';
+          }
+          const yrs = state.rfpCriteria.metadata.recentYears;
+          const pBase = state.rfpCriteria.metadata.periodBase || 'deadline';
+          const bLabel = pBase === 'noticeDate' ? '공고일' : '제출마감일';
+          const idx = state.rfpCriteria.items.findIndex(function (it) { return it.checkType === 'performance_period'; });
+          if (!yrs) {
+            if (idx >= 0) state.rfpCriteria.items.splice(idx, 1);
+          } else if (idx >= 0) {
+            state.rfpCriteria.items[idx].title = `실적 인정기간 기준 (${bLabel} 기준 ${yrs}년 이내)`;
+            state.rfpCriteria.items[idx].requirement = `${bLabel}로부터 각 실적의 종료일(완료일)이 ${yrs}년 이내여야 합니다.`;
+            state.rfpCriteria.items[idx].params = { recentYears: yrs, periodBase: pBase };
+            state.rfpCriteria.items[idx].enabled = true;
+          } else {
+            state.rfpCriteria.items.push({
+              id: `custom_rfp_perf_${Date.now()}`,
+              category: 'performance',
+              title: `실적 인정기간 기준 (${bLabel} 기준 ${yrs}년 이내)`,
+              requirement: `${bLabel}로부터 각 실적의 종료일(완료일)이 ${yrs}년 이내여야 합니다.`,
+              requiredLevel: '필수',
+              enabled: true,
+              checkType: 'performance_period',
+              params: { recentYears: yrs, periodBase: pBase },
+              evidence: '사용자 직접 설정'
+            });
+          }
+          renderRfpCriteria();
+        } else if (key === 'quantTotalScore') {
+          const s = parseFloat(val);
+          state.rfpCriteria.metadata.quantTotalScore = isNaN(s) ? null : s;
+        } else {
+          state.rfpCriteria.metadata[key] = val;
         }
         runReview(true);
         return;
