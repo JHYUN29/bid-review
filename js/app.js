@@ -504,7 +504,7 @@
             </div>
             <div class="disc-body">
               <div><strong>기준:</strong> ${escapeHtml(r.criterionSummary)}</div>
-              <div><strong>검토 내용:</strong> ${escapeHtml(r.finding)}</div>
+              <div><strong>검토 내용:</strong> ${renderTopicSummaryTable(r.details) || escapeHtml(r.finding)}</div>
               <div class="disc-action"><strong>→ 조치 방법:</strong> ${escapeHtml(r.actionGuide)}</div>
             </div>
           </div>
@@ -579,6 +579,35 @@
       const target = el('resultAllPane');
       if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+  }
+
+  function renderTopicSummaryTable(details) {
+    if (!details || !Array.isArray(details.topicSummaries) || !details.topicSummaries.length) return '';
+    const statusMap = {
+      ok: { cls: 'is-ok', label: '적합' },
+      fail: { cls: 'is-miss', label: '부적합' },
+      warn: { cls: 'is-warn', label: '확인필요' },
+      opt: { cls: 'is-opt', label: '선택' }
+    };
+    const rows = details.topicSummaries.map(function (t) {
+      const st = statusMap[t.status] || statusMap.opt;
+      const itemsHtml = (t.items || []).map(function (it) {
+        return `<div class="audit-topic-item">${escapeHtml(it)}</div>`;
+      }).join('');
+      return `<tr>
+        <td class="audit-topic-name">${escapeHtml(t.topic)}</td>
+        <td class="audit-topic-status"><span class="audit-chip ${st.cls}">${st.label}</span></td>
+        <td class="audit-cell-left">${itemsHtml || '-'}</td>
+      </tr>`;
+    }).join('');
+    return `
+      <table class="audit-topic-table">
+        <thead>
+          <tr><th>구분(주제)</th><th>상태</th><th>세부 내용</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
   }
 
   function renderPersonnelAuditBox(details) {
@@ -777,7 +806,7 @@
           <td><strong>${escapeHtml(r.title)}</strong></td>
           <td>${badge}</td>
           <td>
-            <div>${escapeHtml(r.finding)}</div>
+            ${renderTopicSummaryTable(r.details) || `<div>${escapeHtml(r.finding)}</div>`}
             ${renderPersonnelOrgChartBox(r.details)}
             ${renderPersonnelAuditBox(r.details)}
             ${renderKeyPersonnelProjectsBox(r.details)}

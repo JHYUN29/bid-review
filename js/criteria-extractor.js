@@ -395,6 +395,31 @@
   const BAD_PROJECT_START_RE = /^(?:은|는|이|가|을|를|의|에|과|와|및|등|또는|확인|기재|참조|참고|별도|아래|상동|해당|본\s*입찰|다음|각\s*호|관련|제출|작성|유의|※)/;
   const BAD_PROJECT_END_RE = /(?:한다|합니다|바랍니다|하여야|요함|제출함|기재함|확인함|않는다|없다|있다|됨|임)\.?$/;
   const HEADER_NOISE_WORD_RE = /^(?:입찰구분|진행상태|공고구분|계약구분|구분|비고|내용|담당자|부서명|금액|예산|기간|일시|방법|장소|입찰방법|사업예산|추정가격|수요기관|발주기관|공고번호|공고일|마감일시)$/;
+  const PROJECT_NOUN_RE = /(?:용역|사업|구축|고도화|개발|유지보수|유지관리|운영|구매|설치|제작|연구|컨설팅|설계|계획|조사|강화|조성|정비|활성화|관리|시스템|플랫폼|포털|공사|물품|위탁|대행|교육)/;
+  const BOILERPLATE_PROJECT_RE = /^(?:나라장터|국가종합전자조달|전자입찰|협상에의한계약|제한경쟁|일반경쟁|총액입찰|적격심사|직접입찰|별첨|붙임|참조|공고서참조|제안요청서참조|해당없음|미정|상동|용역입찰공고|입찰공고문?|공고문(?:\(안\))?|긴급입찰|국제입찰|재공고|제안요청서)$/;
+  const FIELD_BULLET_PREFIX = '(?:\\d+[.\\)]|[가-하][.\\)]|[①-⑮]|[■□●○▪▫◆◇▶▷◦•ㆍ◈❖‣※❍❏❐❑❒❚❙❘･\\-·*]|[\\uE000-\\uF8FF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|\\|)?';
+
+  function hasProjectNoun(val) {
+    return !!val && PROJECT_NOUN_RE.test(String(val));
+  }
+
+  function collapseAgencySpaces(val) {
+    if (!val) return '';
+    let s = normalizeSpace(val);
+    s = s.replace(/한\s*국\s*농\s*어\s*촌\s*공\s*사/g, '한국농어촌공사');
+    s = s.replace(/([가-힣]{2,6})\s+([가-힣])(공사|공단|진흥원|연구원|교육청|대학교|지사|본부)/g, '$1$2$3');
+    return normalizeSpace(s);
+  }
+
+  function isValidAgencyName(val) {
+    if (!val) return false;
+    const s = collapseAgencySpaces(val);
+    if (s.length < 2 || s.length > 55) return false;
+    if (/(?:의\s+|을\s+|를\s+|하는\s|하여\s|경우|따라|이용하기|곤란한|기재하|제출하|확인하)/.test(s)) return false;
+    const compact = s.replace(/\s+/g, '');
+    if (/^(?:담당자|제출서류|제안요청서|공고문|협상에의한계약|나라장터|국가종합전자조달|입찰참가자|제안사|입찰사|발주기관|수요기관|추진부서|해당없음|미정)$/.test(compact)) return false;
+    return true;
+  }
 
   function isValidProjectName(val) {
     if (!val) return false;
@@ -404,8 +429,10 @@
     if (BAD_PROJECT_START_RE.test(s)) return false;
     if (BAD_PROJECT_END_RE.test(s)) return false;
     const compact = s.replace(/\s+/g, '');
-    if (/^(?:입찰공고|제안요청서|공고문|해당없음|미정|상동|용역입찰공고)$/.test(compact)) return false;
+    if (BOILERPLATE_PROJECT_RE.test(compact)) return false;
     if (HEADER_NOISE_WORD_RE.test(compact)) return false;
+    if (/^[\d.,\s~\-원부건일시년월()]+$/.test(s)) return false;
+    if (/(?:참조하시기|확인하시기|제출하여야|기재하여야|유의하시기|문의하시기|방문하여|접속하여|별도\s*안내|공고\s*참조|따릅니다)/.test(s)) return false;
     // Reject table-header noise like "입찰구분 진행상태" or "구분 내용 비고"
     const words = s.split(/[\s,·\/|]+/).filter(Boolean);
     if (words.length >= 1 && words.every(function (w) { return HEADER_NOISE_WORD_RE.test(w.replace(/\s+/g, '')); })) return false;
@@ -514,7 +541,7 @@
       for (let i = 0; i < labelSources.length; i += 1) {
         const label = labelSources[i] + optParen;
         const explicitRe = new RegExp(
-          '(?:^|\\n)[ \\t]*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷◦•ㆍ◈❖‣※\\-·*]|\\|)?[ \\t]*' +
+          '(?:^|\\n)[ \\t]*' + FIELD_BULLET_PREFIX + '[ \\t]*' +
           '(?:' + label + ')[ \\t]*(?:[:：\\|]|\\t|[ ]{2,})[ \\t]*([^\\n]{' + minLen + ',130})',
           'i'
         );
@@ -546,7 +573,7 @@
       const lines = targetText.split('\n');
       for (let i = 0; i < labelSources.length; i += 1) {
         const labelRe = new RegExp(
-          '^\\s*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷◦•ㆍ◈❖‣※\\-·*]|\\|)?\\s*(?:' + labelSources[i] + optParen + ')\\s*[:：\\|]?\\s*$',
+          '^\\s*' + FIELD_BULLET_PREFIX + '\\s*(?:' + labelSources[i] + optParen + ')\\s*[:：\\|]?\\s*$',
           'i'
         );
         for (let li = 0; li < lines.length - 1; li += 1) {
@@ -567,7 +594,7 @@
         for (let i = 0; i < labelSources.length; i += 1) {
           const label = labelSources[i] + optParen;
           const singleRe = new RegExp(
-            '(?:^|\\n)[ \\t]*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷◦•ㆍ◈❖‣※\\-·*]|\\|)?[ \\t]*' +
+            '(?:^|\\n)[ \\t]*' + FIELD_BULLET_PREFIX + '[ \\t]*' +
             '(?:' + label + ')[ ]+([^\\n]{' + minLen + ',130})',
             'i'
           );
@@ -582,7 +609,62 @@
     return '';
   }
 
-  function extractNoticeMetadata(text) {
+  function extractCoverAndBodyAgency(text, projectName) {
+    const primaryLabels = [
+      '발\\s*주\\s*기\\s*관',
+      '수\\s*요\\s*기\\s*관',
+      '주\\s*관\\s*기\\s*관',
+      '발\\s*주\\s*처',
+      '수\\s*요\\s*처',
+      '시\\s*행\\s*기\\s*관',
+      '계\\s*약\\s*기\\s*관',
+      '공\\s*고\\s*기\\s*관'
+    ];
+    let agency = extractFieldValue(text, primaryLabels, { minLen: 2, maxLen: 55, validator: isValidAgencyName });
+    if (agency) return collapseAgencySpaces(agency);
+
+    // Cover-page detector (e.g. "한국농어 촌공사 연천포천가평지사")
+    const projCompact = String(projectName || '').replace(/\s+/g, '');
+    const coverLines = text.slice(0, 800).split('\n').map(function (l) { return normalizeSpace(l); }).filter(Boolean).slice(0, 18);
+    const coverOrgRe = /^(?:한국[가-힣]{2,14}(?:공사|공단|원|진흥원|연구원|은행|협회|재단)|[가-힣]{2,12}(?:공사|공단|지사|본부|시청|군청|구청|도청|교육청|연구원|진흥원|위원회|대학교|재단|협회|청|부|처|원|시|군|구))(?:\s+[가-힣]{2,14}(?:지사|본부|센터|사업단|청|부|과))?$/;
+    for (let i = 0; i < coverLines.length; i += 1) {
+      const collapsed = collapseAgencySpaces(coverLines[i]);
+      const compact = collapsed.replace(/\s+/g, '');
+      if (collapsed.length < 3 || collapsed.length > 40) continue;
+      if (projCompact && (compact === projCompact || compact.indexOf(projCompact) >= 0)) continue;
+      if (/제안\s*요청서|과업\s*지시서|목\s*차|입찰\s*공고/.test(collapsed)) continue;
+      if (/^20\d{2}[.\s년\d월일\-]+$/.test(collapsed)) continue;
+      if (/^(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]|\d+)[.\s)]/.test(collapsed)) continue;
+      if (coverOrgRe.test(collapsed) && isValidAgencyName(collapsed)) {
+        return collapsed;
+      }
+    }
+
+    // Secondary department labels (strip trailing sub-department when org+branch precedes it)
+    const deptRaw = extractFieldValue(text, [
+      '추\\s*진\\s*부\\s*서',
+      '발\\s*주\\s*부\\s*서',
+      '담\\s*당\\s*부\\s*서',
+      '계\\s*약\\s*부\\s*서'
+    ], { minLen: 2, maxLen: 60, validator: isValidAgencyName });
+    if (deptRaw) {
+      let cleaned = collapseAgencySpaces(deptRaw);
+      if (/(?:공사|공단|지사|본부|시청|군청|구청|도청)/.test(cleaned)) {
+        cleaned = cleaned.replace(/\s+[가-힣]{2,10}(?:사업부|관리부|지원부|기획부|부|과|팀)$/, '').trim();
+      }
+      if (isValidAgencyName(cleaned)) return cleaned;
+    }
+
+    // Body/footer public org fallback
+    const bodyNormalized = collapseAgencySpaces(text.slice(0, 8000));
+    const pubOrgMatch = bodyNormalized.match(/(한국[가-힣]{2,12}(?:공사|공단|진흥원|연구원)(?:\s+[가-힣]{2,14}(?:지사|본부|센터))?)/);
+    if (pubOrgMatch && pubOrgMatch[1] && isValidAgencyName(pubOrgMatch[1])) {
+      return normalizeSpace(pubOrgMatch[1]);
+    }
+    return '';
+  }
+
+  function extractNoticeMetadata(text, docs) {
     const noticeNumber = firstMatchGroup(text, [
       /공\s*고\s*번\s*호\s*[:：\|\s]*([A-Za-z0-9제\-_]+호?(?:\s*-\s*[A-Za-z0-9]+)*)/,
       /(R\d{2}[A-Z]{2}\d{6,10}(?:\s*-\s*\d{2,3})?)/,
@@ -590,41 +672,84 @@
       /(20\d{4,6}\s*-\s*\d{2,6}\s*-\s*\d{2})/
     ]);
 
-    let projectName = extractFieldValue(text, [
+    const bidOverviewSlice = extractSectionSlice(text, [
+      /(?:1\s*[.\)]\s*)?입찰에\s*부치는\s*사항/,
+      /입찰\s*개요/,
+      /사업\s*개요/,
+      /용역\s*개요/
+    ], 1800);
+
+    const noticeProjLabels = [
       '입\\s*찰\\s*공\\s*고\\s*명',
+      '입\\s*찰\\s*건\\s*명',
       '공\\s*고\\s*명',
       '공\\s*고\\s*제\\s*목',
-      '사\\s*업\\s*건\\s*명',
-      '용\\s*역\\s*건\\s*명',
-      '사\\s*업\\s*명',
       '용\\s*역\\s*명',
-      '입\\s*찰\\s*건\\s*명',
+      '사\\s*업\\s*명',
+      '용\\s*역\\s*건\\s*명',
+      '사\\s*업\\s*건\\s*명',
       '계\\s*약\\s*건\\s*명',
       '과\\s*업\\s*명',
       '건\\s*명',
       '공\\s*사\\s*명',
       '물\\s*품\\s*명',
       '품\\s*명'
-    ], { minLen: 4, maxLen: 95, validator: isValidProjectName, searchScopeLen: 2500 });
+    ];
+    const strictProjValidator = function (v) { return isValidProjectName(v) && hasProjectNoun(v); };
 
+    // Pass A: Inside "1. 입찰에 부치는 사항" / overview section, requiring a real project noun
+    let projectName = bidOverviewSlice
+      ? extractFieldValue(bidOverviewSlice, noticeProjLabels, { minLen: 4, maxLen: 95, validator: strictProjValidator })
+      : '';
+
+    // Pass B: Full text (top 3000 chars prioritized), requiring a real project noun
     if (!projectName) {
-      const topSlice = text.slice(0, 1200);
+      projectName = extractFieldValue(text, noticeProjLabels, { minLen: 4, maxLen: 95, validator: strictProjValidator, searchScopeLen: 3000 });
+    }
+
+    // Pass C: Quoted project title in top 1500 chars
+    if (!projectName) {
+      const topSlice = text.slice(0, 1500);
       const quotedAll = topSlice.match(/[「『“"]([^」』”"\n]{4,80}(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅|시스템|플랫폼)[^」』”"\n]{0,30})[」』”"]/g) || [];
       for (let i = 0; i < quotedAll.length; i += 1) {
         const inner = normalizeSpace(quotedAll[i].slice(1, -1));
-        if (isValidProjectName(inner)) {
+        if (strictProjValidator(inner)) {
           projectName = inner;
           break;
         }
       }
+      // Pass D: Standalone title line ending with project noun (strip trailing (협상)/(긴급))
       if (!projectName) {
-        const topLines = topSlice.split('\n').map(function (l) { return normalizeSpace(l); });
+        const topLines = topSlice.split('\n').map(function (l) {
+          return normalizeSpace(l).replace(/\s*\((?:협상|긴급|재공고|제한|일반)\)\s*$/, '').trim();
+        });
         const candidateLine = topLines.find(function (l) {
-          if (!isValidProjectName(l)) return false;
+          if (!strictProjValidator(l)) return false;
           if (/^(?:\d+[.\)]|[가-하]\.)/.test(l)) return false;
           return /(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅)$/.test(l);
         });
         if (candidateLine) projectName = candidateLine;
+      }
+    }
+
+    // Pass E: Relaxed fallback (without requiring project noun)
+    if (!projectName && bidOverviewSlice) {
+      projectName = extractFieldValue(bidOverviewSlice, noticeProjLabels, { minLen: 4, maxLen: 95, validator: isValidProjectName });
+    }
+    if (!projectName) {
+      projectName = extractFieldValue(text, noticeProjLabels, { minLen: 4, maxLen: 95, validator: isValidProjectName, searchScopeLen: 3000 });
+    }
+
+    // Pass F: Last-resort filename fallback (e.g. "공고문(안)_조종면 기초생활거점조성사업(2단계) 지역역량강화 용역(협상).pdf")
+    if (!projectName && docs && docs.length && docs[0] && docs[0].fileName) {
+      const cleanedFile = normalizeSpace(
+        String(docs[0].fileName)
+          .replace(/\.[A-Za-z0-9]{2,5}$/, '')
+          .replace(/^(?:붙임\s*\d+[.\s_\-]*)?(?:입찰\s*)?공고문?(?:\s*\(안\))?[\s_\-]+/, '')
+          .replace(/(?:\s*\((?:협상|긴급|수정본?|최종|안|\d+)\))+$/, '')
+      );
+      if (strictProjValidator(cleanedFile)) {
+        projectName = cleanedFile;
       }
     }
 
@@ -638,19 +763,20 @@
       '시\\s*행\\s*기\\s*관',
       '계\\s*약\\s*기\\s*관',
       '발\\s*주\\s*부\\s*서'
-    ], { minLen: 2, maxLen: 55 });
+    ], { minLen: 2, maxLen: 55, validator: isValidAgencyName });
 
     if (!agency) {
       const topHeaderAgency = text.slice(0, 600).match(/([가-힣A-Za-z0-9()·]{2,25})\s*(?:입찰\s*)?공고\s*제?\s*20\d{2}/);
       if (topHeaderAgency && topHeaderAgency[1] && !/^(?:용역|물품|공사|일반|제한|긴급|재)$/.test(topHeaderAgency[1])) {
-        agency = normalizeSpace(topHeaderAgency[1]);
+        const cand = collapseAgencySpaces(topHeaderAgency[1]);
+        if (isValidAgencyName(cand)) agency = cand;
       }
     }
     if (!agency) {
       const tailSlice = text.slice(Math.max(0, text.length - 700));
       const signer = tailSlice.match(/([가-힣]{2,22}(?:원장|청장|시장|구청장|군수|도지사|총장|이사장|사장|본부장|계약담당관|재무관|분임재무관))/);
       if (signer && signer[1]) {
-        agency = normalizeSpace(signer[1]).replace(/(?:원장|청장|시장|구청장|군수|도지사|총장|이사장|사장|본부장|계약담당관|재무관|분임재무관)$/, function (suf) {
+        agency = collapseAgencySpaces(signer[1]).replace(/(?:원장|청장|시장|구청장|군수|도지사|총장|이사장|사장|본부장|계약담당관|재무관|분임재무관)$/, function (suf) {
           if (/원장$/.test(suf)) return '원';
           if (/청장$/.test(suf)) return '청';
           if (/이사장$|사장$|본부장$|계약담당관$|재무관$|분임재무관$/.test(suf)) return '';
@@ -660,9 +786,13 @@
           if (/도지사$/.test(suf)) return '도';
           if (/총장$/.test(suf)) return '대학교';
           return '';
-        }).trim() || normalizeSpace(signer[1]);
+        }).trim() || collapseAgencySpaces(signer[1]);
       }
     }
+    if (!agency) {
+      agency = extractCoverAndBodyAgency(text, projectName);
+    }
+    agency = collapseAgencySpaces(agency);
 
     const noticeDateRaw = extractFieldValue(text, [
       '공\\s*고\\s*일\\s*자',
@@ -935,7 +1065,7 @@
 
   function extractNoticeCriteria(docs) {
     const text = combineDocsText(docs);
-    const metadata = extractNoticeMetadata(text);
+    const metadata = extractNoticeMetadata(text, docs);
     const otherDocsSection = extractOtherDocsSection(text);
     const docSection = otherDocsSection.found ? otherDocsSection.text : '';
 
@@ -1035,26 +1165,28 @@
   function extractRfpForms(text) {
     const forms = [];
     const seen = new Set();
-    const re = /\[?\s*(별지\s*제?\s*\d+\s*호\s*서식|서식\s*\d+)\s*\]?\s*[:：\-\s]*([^\n]{2,45})/g;
+    const re = /[\[\(【<《『「]?\s*(별지\s*제?\s*\d+\s*호\s*(?:서식)?|서식\s*제?\s*\d+\s*호?)\s*[\]\)】>》』」]?\s*[:：\-\s]*([^\n]{2,50})/g;
     let m;
     while ((m = re.exec(text)) !== null) {
       const label = normalizeSpace(m[1]);
-      let title = normalizeSpace(m[2]).replace(/[\[\]]+$/g, '').trim();
+      let title = normalizeSpace(m[2])
+        .replace(/^[\[\]\(\)【】<>《》『』「」:：\-–—·\s]+|[\[\]\(\)【】<>《》『』「」:：\-–—·\s]+$/g, '')
+        .trim();
       if (/\)$/.test(title) && (title.match(/\(/g) || []).length < (title.match(/\)/g) || []).length) {
         title = title.slice(0, -1).trim();
       }
-      if (/^[-–—]/.test(title)) title = title.slice(1).trim();
+      if (/^(?:[☑□]|정성제안서|발표자료)/.test(title)) continue;
+      if (/^[\d\s.,\-–—]+$/.test(title)) continue;
       const key = label.replace(/\s+/g, '');
       if (seen.has(key) || title.length < 2) continue;
       seen.add(key);
-      // Filter mostly quantitative-related or general forms
       forms.push({
         label,
-        title: title.slice(0, 40),
+        title: title.slice(0, 45),
         snippet: extractSnippet(text, m.index, 80)
       });
     }
-    return forms.slice(0, 15);
+    return forms.slice(0, 20);
   }
 
   function parseKoreanYearMonthEnd(str) {
@@ -1201,14 +1333,7 @@
       }
     }
 
-    let agency = extractFieldValue(text, [
-      '발\\s*주\\s*기\\s*관',
-      '수\\s*요\\s*기\\s*관',
-      '주\\s*관\\s*기\\s*관',
-      '발\\s*주\\s*처',
-      '수\\s*요\\s*처',
-      '시\\s*행\\s*기\\s*관'
-    ], { minLen: 2, maxLen: 55 });
+    let agency = extractCoverAndBodyAgency(text, projectName);
 
     const budget = extractFieldValue(text, [
       '사\\s*업\\s*예\\s*산',
@@ -1470,8 +1595,8 @@
       || text.match(/(?:단일\s*건|건당)\s*([0-9,\.]+\s*(?:억|천만|백만)?원\s*이상)/);
 
     const perfDocDefs = [
-      { title: '주요사업실적 목록 (총괄표)', kw: ['주요사업실적', '사업실적 현황', '수행실적 총괄', '유사용역 수행실적', '수행실적'], always: true },
-      { title: '용역이행실적증명서', kw: ['실적증명서', '이행실적증명서', '수행실적증명서'], always: true },
+      { title: '주요사업실적 목록 (총괄표)', kw: ['최근 5개년간 관련 사업실적', '관련 사업실적', '주요사업실적', '사업실적 현황', '수행실적 총괄', '유사용역 수행실적', '수행실적'], always: true },
+      { title: '용역이행실적증명서', kw: ['용역수행 실적증명서', '용역수행실적증명서', '용역이행실적증명서', '용역실적증명서', '실적증명서', '이행실적증명서', '수행실적증명서'], always: true },
       { title: '계약서 사본 / 세금계산서', kw: ['계약서', '세금계산서'], always: false }
     ];
 
@@ -1567,9 +1692,10 @@
     }
 
     const forms = extractRfpForms(text);
+    const noisyFirstWords = new Set(['최근', '평가', '관련', '제출', '기타', '일반', '주요']);
     for (let i = 0; i < forms.length; i += 1) {
       const f = forms[i];
-      if (/일반현황|인력|실적|경영|신용|재무|신인도|행정처분|서약|확약|동의|참가|자본금|매출|자기평가|경영실태/.test(f.title)) {
+      if (/일반현황|인력|실적|경영|신용|재무|신인도|행정처분|서약|확약|동의|참가|자본금|매출|자기평가|경영실태|자문|녹취|녹음|조사서/.test(f.title)) {
         const kwSet = new Set();
         const addKw = function (val) {
           const clean = normalizeSpace(val);
@@ -1585,7 +1711,27 @@
           const innerCore = normalizeSpace(pm.slice(1, -1).replace(/[①-⑮]/g, '').replace(/^\d+\s*[.\)]\s*/, ''));
           addKw(innerCore);
         });
-        addKw(f.title.split(' ')[0]);
+        const firstWord = f.title.split(' ')[0];
+        if (firstWord && firstWord.length >= 3 && !noisyFirstWords.has(firstWord)) {
+          addKw(firstWord);
+        }
+
+        // Domain-aware synonyms for real Korean bid forms
+        if (/녹취|녹음/.test(f.title)) {
+          ['평가 녹취동의서', '평가 녹음동의서', '평가 녹음 동의서', '녹음 동의서', '녹취 동의서', '녹음동의서', '녹취동의서', '제안서 평가 음성정보', '녹취실시'].forEach(addKw);
+        }
+        if (/실적\s*증명/.test(f.title)) {
+          ['용역수행 실적증명서', '용역수행실적증명서', '용역이행실적증명서', '용역실적증명서', '실적증명서', '이행실적증명서', '수행실적증명서', '실적증명'].forEach(addKw);
+        }
+        if (/최근\s*\d+\s*개?\s*년|관련\s*사업\s*실적|주요\s*사업\s*실적/.test(f.title)) {
+          ['최근 5개년간 관련 사업실적', '최근 5년간 관련 사업실적', '관련 사업실적', '주요사업실적', '유사용역 수행실적', '사업실적'].forEach(addKw);
+        }
+        if (/이력\s*사항/.test(f.title)) {
+          ['참여인력 이력사항', '이력사항', '개인별 이력', '참여인력 이력', '해당분야 근무경력'].forEach(addKw);
+        }
+        if (/자문\s*수행|자문.*조사서/.test(f.title)) {
+          ['자문수행현황 조사서', '자문·연구', '자문연구', '수행(위촉)현황 조사서', '수행(위촉) 조사서'].forEach(addKw);
+        }
 
         items.push({
           id: makeId('rfp_form'),

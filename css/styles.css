@@ -1065,6 +1065,56 @@ code {
 .audit-ev-tag.is-ok { background: var(--pass-bg); color: var(--pass); }
 .audit-ev-tag.is-miss { background: var(--fail-bg); color: var(--fail); }
 
+.audit-topic-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-top: 4px;
+  margin-bottom: 6px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.audit-topic-table th,
+.audit-topic-table td {
+  border: 1px solid var(--border);
+  padding: 5px 8px;
+  vertical-align: top;
+  word-break: keep-all;
+}
+
+.audit-topic-table th {
+  background: #f1f5f9;
+  color: #334155;
+  font-weight: 700;
+  text-align: left;
+}
+
+.audit-topic-name {
+  width: 140px;
+  font-weight: 700;
+  color: #1e293b;
+  background: #f8fafc;
+  white-space: nowrap;
+}
+
+.audit-topic-status {
+  width: 72px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.audit-topic-item {
+  line-height: 1.45;
+  color: #1e293b;
+}
+
+.audit-topic-item + .audit-topic-item {
+  margin-top: 2px;
+}
+
 /* Filter bar */
 .filter-bar {
   display: flex;

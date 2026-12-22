@@ -2428,10 +2428,24 @@
   }
 
   function parseFlexibleEndDate(raw, utils) {
-    const full = utils.parseKoreanDate(raw);
+    let s = String(raw || '').trim();
+    const twoDigitFull = s.match(/^(\d{2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.?\s*$/);
+    if (twoDigitFull) {
+      const yy = parseInt(twoDigitFull[1], 10);
+      const yyyy = yy >= 70 ? (1900 + yy) : (2000 + yy);
+      s = `${yyyy}.${twoDigitFull[2]}.${twoDigitFull[3]}`;
+    } else {
+      const twoDigitYM = s.match(/^(\d{2})\s*\.\s*(\d{1,2})\s*\.?\s*$/);
+      if (twoDigitYM) {
+        const yy = parseInt(twoDigitYM[1], 10);
+        const yyyy = yy >= 70 ? (1900 + yy) : (2000 + yy);
+        s = `${yyyy}.${twoDigitYM[2]}`;
+      }
+    }
+    const full = utils.parseKoreanDate(s);
     if (full) return full;
     if (typeof utils.parseKoreanYearMonthEnd === 'function') {
-      return utils.parseKoreanYearMonthEnd(raw);
+      return utils.parseKoreanYearMonthEnd(s);
     }
     return null;
   }
@@ -2440,10 +2454,10 @@
     const entries = [];
     const seen = new Set();
     const lines = String(perfSlice || '').split('\n');
-    const dateToken = '20\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*일?|\\s*월?)';
-    const rangeRe = new RegExp('(' + dateToken + ')\\s*(?:~|∼|–|-|부터)\\s*(' + dateToken + ')', 'g');
+    const dateToken = '(?:20\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*\\.?\\s*일?|\\s*\\.?\\s*월?)|\\d{2}\\.\\d{1,2}\\.\\d{1,2}\\.?)';
+    const rangeRe = new RegExp('(' + dateToken + ')\\s*(?:(?:~|∼|–|부터)\\s*(?:\\/\\s*)?|-\\s*(?:\\/\\s*)?)(' + dateToken + ')', 'g');
     const explicitEndRe = new RegExp('(?:종료일|완료일|준공일|이행완료일|납품일|사업종료)\\s*[:：]?\\s*(' + dateToken + ')', 'g');
-    const singleFullRe = /20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*일?/g;
+    const singleFullRe = /(?:20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*\.?\s*일?|\b\d{2}\.\d{1,2}\.\d{1,2}\.?)/g;
 
     function pushEntry(dateObj, line) {
       if (!dateObj) return;
@@ -3092,13 +3106,16 @@
         }
 
         const cutoffDate = subtractYears(baseDate, recentYears);
-        const perfIdx = fullText.search(/(?:주요사업실적|유사용역\s*수행실적|수행실적\s*총괄|사업실적\s*현황|수행실적)/);
+        const bodyNoToc = stripTocBlock(fullText);
+        const perfIdx = bodyNoToc.search(/(?:최근\s*\d+\s*개?\s*년\s*간\s*관\s*련\s*사\s*업\s*실\s*적|관\s*련\s*사\s*업\s*실\s*적|주요\s*사업\s*실적|유사\s*용역\s*수행\s*실적|수행\s*실적\s*총괄|사업\s*실적\s*현황|수행\s*실적)/);
         if (perfIdx < 0) {
           status = scannedInfo.hasScanned ? 'warn' : 'fail';
           finding = '정량제안서에서 사업실적 표를 찾지 못해 실적 인정기간을 검증할 수 없습니다.';
           actionGuide = `${baseLabel}(${baseDate.iso})로부터 종료일 기준 ${recentYears}년 이내(${cutoffDate.iso} 이후 종료) 유사용역 수행실적표를 추가하세요.`;
         } else {
-          const perfSlice = fullText.slice(perfIdx, perfIdx + 3000);
+          let perfSlice = bodyNoToc.slice(perfIdx, perfIdx + 4000);
+          const perfStopM = perfSlice.slice(30).match(/\n\s*(?:\[\d+쪽[^\n]*\n)?[^\n]{0,30}(?:핵\s*심\s*투\s*입\s*인\s*력|조\s*직\s*및\s*인\s*원|참\s*여\s*인\s*력\s*이\s*력|자\s*기\s*평\s*가\s*서)/);
+          if (perfStopM) perfSlice = perfSlice.slice(0, 30 + perfStopM.index);
           const endEntries = extractPerformanceEndDates(perfSlice, utils);
 
           if (endEntries.length > 0) {
@@ -3251,6 +3268,34 @@
           finding = `기준(${rs.rosterSource}, ${rs.total}명) 대비 이력사항 확인 ${rs.withResume}/${rs.total}명 · ${detailParts.join(' · ')}`;
           actionGuide = `${rs.rosterSource} 기준 인원 명단·등급·참여율·직위와 참여인력 이력사항을 일치시키세요.`;
           evidence = `기준 출처: ${rs.rosterSource} (${rs.withResume}/${rs.total}명 확인)`;
+          const resumeTopics = [
+            { topic: '기준 출처', status: 'ok', items: [`${rs.rosterSource} (${rs.withResume}/${rs.total}명 확인)`] }
+          ];
+          if (rs.missingNames.length) {
+            resumeTopics.push({ topic: '이력사항 누락', status: 'fail', items: rs.missingNames.slice() });
+          }
+          if (rs.mismatchedPeople.length) {
+            resumeTopics.push({
+              topic: '항목 불일치',
+              status: 'fail',
+              items: rs.mismatchedPeople.map(function (mp) { return `${mp.name}: ${mp.issues.join(', ')}`; })
+            });
+          }
+          results.push({
+            id: `quant_${item.id}`,
+            docScope: 'quant',
+            group: cat,
+            groupLabel: catLabels[cat] || '기타',
+            title: item.title,
+            required: item.requiredLevel || '필수',
+            status,
+            criterionSummary: item.requirement,
+            finding,
+            actionGuide,
+            evidence,
+            details: { topicSummaries: resumeTopics, hasScanned: scannedInfo.hasScanned }
+          });
+          continue;
         } else {
           status = 'pass';
           finding = `기준(${rs.rosterSource}, ${rs.total}명)의 참여인력 이력사항이 모두 확인되었고 등급·참여율·직위가 일치합니다.`;
@@ -3264,6 +3309,7 @@
         const hasPlaceholders = audit.blankPlaceholders.length > 0;
         const careerErrorPeople = audit.perPersonMatrix.filter(function (pm) { return pm.careerCheck && pm.careerCheck.status === 'fail'; });
         const dupProjectPeople = audit.perPersonMatrix.filter(function (pm) { return pm.duplicateProjects && pm.duplicateProjects.length > 0; });
+        const rosterErrorPeople = audit.perPersonMatrix.filter(function (pm) { return pm.rosterMismatches && pm.rosterMismatches.length > 0; });
 
         const parts = [];
         parts.push(audit.people.length
@@ -3279,6 +3325,84 @@
         if (dupProjectPeople.length) {
           parts.push(`중복 참여용역: ${dupProjectPeople.map(function (pm) { return `${pm.name}(${pm.duplicateProjects.map(function (d) { return d.title; }).join(', ')})`; }).join(', ')}`);
         }
+
+        // 주제별 분리 요약 (UI 표 렌더링용 — 한 문장 나열 방지)
+        const topicSummaries = [];
+        topicSummaries.push({
+          topic: '감지 인원',
+          status: audit.people.length ? 'ok' : 'warn',
+          items: [
+            audit.people.length
+              ? `${audit.people.length}명 (${audit.people.map(function (p) { return p.name; }).join(', ')})`
+              : '감지 인원명 없음 (표 스캔 또는 자유형식 확인 필요)'
+          ].concat(audit.rosterSource ? [`기준 출처: ${audit.rosterSource}`] : [])
+        });
+
+        const contentIssues = [];
+        if (missingContent.length) contentIssues.push(`내용 미확인: ${missingContent.join(', ')}`);
+        if (hasPlaceholders) contentIssues.push(`미기재 표기 감지: ${audit.blankPlaceholders.join(', ')}`);
+        topicSummaries.push({
+          topic: '내용 입력',
+          status: contentIssues.length ? 'warn' : 'ok',
+          items: contentIssues.length ? contentIssues : ['주요 항목(총괄표·이력사항·역할·등급·참여율) 입력 확인']
+        });
+
+        if (missingEv.length > 0) {
+          topicSummaries.push({
+            topic: '필수 증빙 미첨부',
+            status: scannedInfo.hasScanned ? 'warn' : 'fail',
+            items: missingEv.map(function (lbl) {
+              return `${lbl} 미확인${scannedInfo.hasScanned ? ' (스캔 PDF 확인 필요)' : ''}`;
+            })
+          });
+        }
+        if (partialEv.length > 0) {
+          topicSummaries.push({
+            topic: '증빙 수량 부족 의심',
+            status: 'warn',
+            items: partialEv.slice()
+          });
+        }
+        if (missingEv.length === 0 && partialEv.length === 0) {
+          topicSummaries.push({
+            topic: '증빙 첨부 현황',
+            status: 'ok',
+            items: ['요구 증빙 서류 첨부 확인']
+          });
+        }
+        const optEdu = (audit.evidenceSummary || []).find(function (e) { return e.key === 'education' && !e.required && !e.attached; });
+        if (optEdu) {
+          topicSummaries.push({
+            topic: '학력증명서(선택)',
+            status: 'opt',
+            items: ['미감지 (해당 시 첨부)']
+          });
+        }
+        if (rosterErrorPeople.length > 0) {
+          topicSummaries.push({
+            topic: '이력사항 누락·불일치',
+            status: 'fail',
+            items: rosterErrorPeople.map(function (pm) {
+              return `${pm.name}: ${pm.rosterMismatches.join(', ')}`;
+            })
+          });
+        }
+        topicSummaries.push({
+          topic: '경력기간 오류',
+          status: careerErrorPeople.length ? 'fail' : 'ok',
+          items: careerErrorPeople.length
+            ? careerErrorPeople.map(function (pm) { return `${pm.name}: ${pm.careerCheck.issues[0]}`; })
+            : ['이상 없음']
+        });
+        topicSummaries.push({
+          topic: '중복 참여용역',
+          status: dupProjectPeople.length ? 'fail' : 'ok',
+          items: dupProjectPeople.length
+            ? dupProjectPeople.map(function (pm) {
+                return `${pm.name}: ${pm.duplicateProjects.map(function (d) { return `${d.title} (${d.count}회)`; }).join(', ')}`;
+              })
+            : ['없음']
+        });
 
         if ((missingEv.length > 0 && !scannedInfo.hasScanned) || careerErrorPeople.length > 0 || dupProjectPeople.length > 0) {
           status = 'fail';
@@ -3320,7 +3444,7 @@
           finding,
           actionGuide,
           evidence,
-          details: { personnelAudit: audit, hasScanned: scannedInfo.hasScanned }
+          details: { personnelAudit: audit, topicSummaries, hasScanned: scannedInfo.hasScanned }
         });
         continue;
       } else if (item.checkType === 'personnel_org_chart') {
