@@ -160,7 +160,8 @@
       }
 
       const isScanned = charCount < 25;
-      const isHybridImage = !isScanned && hasEmbeddedImage && charCount < 650;
+      const isKeyVisualPage = /(?:조\s*직\s*도|사\s*업\s*수\s*행\s*조\s*직|참\s*여\s*인\s*력\s*총\s*괄|투\s*입\s*인\s*력\s*총\s*괄|신\s*분\s*증|신\s*용\s*평\s*가\s*등\s*급)/.test(pageText);
+      const isHybridImage = !isScanned && hasEmbeddedImage && (charCount < 650 || isKeyVisualPage);
       if (isScanned || isHybridImage) scannedPages.push(p);
       if (isHybridImage) hybridPages.push(p);
 

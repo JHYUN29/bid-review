@@ -45,8 +45,8 @@
       <a href="#step1" class="step-item is-active" id="stepNav1">
         <span class="step-num">1</span>
         <span class="step-text">
-          <strong>기준 문서 업로드</strong>
-          <small>공고문 · 제안요청서</small>
+          <strong>전체 문서 업로드</strong>
+          <small>공고문·RFP·기타·정량</small>
         </span>
       </a>
       <span class="step-arrow" aria-hidden="true">→</span>
@@ -61,7 +61,7 @@
       <a href="#step3" class="step-item" id="stepNav3">
         <span class="step-num">3</span>
         <span class="step-text">
-          <strong>제출 서류 검토·결과</strong>
+          <strong>검토 결과 확인</strong>
           <small>기준 대비 어긋남 확인</small>
         </span>
       </a>
@@ -94,19 +94,19 @@
       </div>
     </div>
 
-    <!-- STEP 1: 기준 문서 업로드 -->
+    <!-- STEP 1: 전체 문서 한 번에 업로드 -->
     <section id="step1" class="panel">
       <div class="panel-header">
         <div>
           <span class="step-badge">STEP 1</span>
-          <h2>검토 기준 문서 업로드</h2>
+          <h2>전체 문서 한 번에 업로드</h2>
         </div>
-        <p class="panel-desc">공고문은 <strong>기타서류</strong> 검토 기준이 되며, 제안요청서(RFP)는 <strong>정량제안서</strong> 검토 기준이 됩니다.</p>
+        <p class="panel-desc">기준 문서(공고문·제안요청서)와 검토할 제출 서류(기타서류·정량제안서)를 한 줄에서 바로 올리면 자동으로 기준 추출 및 검토가 실행됩니다.</p>
       </div>
 
-      <div class="grid-2">
+      <div class="upload-grid-4 no-print">
         <!-- 공고문 업로더 -->
-        <div class="upload-card">
+        <div class="upload-card upload-card--notice">
           <div class="upload-card-head">
             <h3>📄 공고문 <span class="tag tag-blue">기타서류 기준</span></h3>
             <span class="file-count" id="noticeCount">0개</span>
@@ -114,14 +114,14 @@
           <div class="dropzone" id="dropNotice" data-role="notice" role="button" tabindex="0">
             <input type="file" id="inputNotice" accept=".hwp,.hwpx,.pdf,.txt" multiple hidden>
             <div class="dropzone-icon">⬆️</div>
-            <p class="dropzone-title">공고문 파일을 여기에 끌어다 놓거나 클릭하세요</p>
-            <p class="dropzone-hint">.hwp / .hwpx / .pdf / .txt (복수 파일 가능)</p>
+            <p class="dropzone-title">공고문 끌어다 놓기/클릭</p>
+            <p class="dropzone-hint">.hwp / .hwpx / .pdf / .txt</p>
           </div>
           <ul class="file-list" id="listNotice"></ul>
         </div>
 
         <!-- 제안요청서 업로더 -->
-        <div class="upload-card">
+        <div class="upload-card upload-card--rfp">
           <div class="upload-card-head">
             <h3>📑 제안요청서(RFP) <span class="tag tag-indigo">정량제안서 기준</span></h3>
             <span class="file-count" id="rfpCount">0개</span>
@@ -129,10 +129,40 @@
           <div class="dropzone" id="dropRfp" data-role="rfp" role="button" tabindex="0">
             <input type="file" id="inputRfp" accept=".hwp,.hwpx,.pdf,.txt" multiple hidden>
             <div class="dropzone-icon">⬆️</div>
-            <p class="dropzone-title">제안요청서 파일을 여기에 끌어다 놓거나 클릭하세요</p>
-            <p class="dropzone-hint">.hwp / .hwpx / .pdf / .txt (복수 파일 가능)</p>
+            <p class="dropzone-title">제안요청서 끌어다 놓기/클릭</p>
+            <p class="dropzone-hint">.hwp / .hwpx / .pdf / .txt</p>
           </div>
           <ul class="file-list" id="listRfp"></ul>
+        </div>
+
+        <!-- 기타서류 업로더 -->
+        <div class="upload-card upload-card--other">
+          <div class="upload-card-head">
+            <h3>📁 기타서류 <span class="tag tag-green">공고문 기준 검토</span></h3>
+            <span class="file-count" id="otherCount">0개</span>
+          </div>
+          <div class="dropzone" id="dropOther" data-role="other" role="button" tabindex="0">
+            <input type="file" id="inputOther" accept=".hwp,.hwpx,.pdf,.txt" multiple hidden>
+            <div class="dropzone-icon">📎</div>
+            <p class="dropzone-title">기타서류 끌어다 놓기/클릭</p>
+            <p class="dropzone-hint">통합·개별 다중 선택 가능</p>
+          </div>
+          <ul class="file-list" id="listOther"></ul>
+        </div>
+
+        <!-- 정량제안서 업로더 -->
+        <div class="upload-card upload-card--quant">
+          <div class="upload-card-head">
+            <h3>📊 정량제안서 <span class="tag tag-purple">RFP 기준 검토</span></h3>
+            <span class="file-count" id="quantCount">0개</span>
+          </div>
+          <div class="dropzone" id="dropQuant" data-role="quant" role="button" tabindex="0">
+            <input type="file" id="inputQuant" accept=".hwp,.hwpx,.pdf,.txt" multiple hidden>
+            <div class="dropzone-icon">📎</div>
+            <p class="dropzone-title">정량제안서 끌어다 놓기/클릭</p>
+            <p class="dropzone-hint">증빙 별첨 포함 다중 가능</p>
+          </div>
+          <ul class="file-list" id="listQuant"></ul>
         </div>
       </div>
     </section>
@@ -244,46 +274,14 @@
       </div>
     </section>
 
-    <!-- STEP 3: 제출 서류 업로드 & 검토 결과 -->
+    <!-- STEP 3: 검토 결과 확인 -->
     <section id="step3" class="panel">
       <div class="panel-header">
         <div>
           <span class="step-badge">STEP 3</span>
-          <h2>검토할 제출 서류 업로드 및 결과 확인</h2>
+          <h2>기준 대비 검토 결과 확인</h2>
         </div>
-        <p class="panel-desc">묶음 파일 1개로 올려도 되고, 개별 서류 여러 개를 한꺼번에 올려도 됩니다.</p>
-      </div>
-
-      <div class="grid-2 no-print">
-        <!-- 기타서류 업로더 -->
-        <div class="upload-card">
-          <div class="upload-card-head">
-            <h3>📁 기타서류 (입찰참가신청서 등) <span class="tag tag-green">공고문 기준 검토</span></h3>
-            <span class="file-count" id="otherCount">0개</span>
-          </div>
-          <div class="dropzone" id="dropOther" data-role="other" role="button" tabindex="0">
-            <input type="file" id="inputOther" accept=".hwp,.hwpx,.pdf,.txt" multiple hidden>
-            <div class="dropzone-icon">📎</div>
-            <p class="dropzone-title">기타서류 파일을 끌어다 놓거나 클릭하세요</p>
-            <p class="dropzone-hint">통합 PDF 또는 개별 서류 다중 선택 가능</p>
-          </div>
-          <ul class="file-list" id="listOther"></ul>
-        </div>
-
-        <!-- 정량제안서 업로더 -->
-        <div class="upload-card">
-          <div class="upload-card-head">
-            <h3>📊 정량제안서 <span class="tag tag-purple">제안요청서 기준 검토</span></h3>
-            <span class="file-count" id="quantCount">0개</span>
-          </div>
-          <div class="dropzone" id="dropQuant" data-role="quant" role="button" tabindex="0">
-            <input type="file" id="inputQuant" accept=".hwp,.hwpx,.pdf,.txt" multiple hidden>
-            <div class="dropzone-icon">📎</div>
-            <p class="dropzone-title">정량제안서 파일을 끌어다 놓거나 클릭하세요</p>
-            <p class="dropzone-hint">.hwp / .hwpx / .pdf / .txt (증빙 별첨 포함 다중 가능)</p>
-          </div>
-          <ul class="file-list" id="listQuant"></ul>
-        </div>
+        <p class="panel-desc">위 STEP 1에서 업로드한 기준 문서와 제출 서류를 자동 비교한 결과입니다.</p>
       </div>
 
       <div class="review-action-bar no-print">

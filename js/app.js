@@ -668,7 +668,9 @@
       : '<span class="audit-chip is-warn">✕ 이미지 미감지</span>';
     const teamChips = (oc.teamNames && oc.teamNames.length)
       ? oc.teamNames.map(function (t) { return `<span class="audit-chip is-ok">${escapeHtml(t)}</span>`; }).join(' ')
-      : '<span class="audit-chip is-warn">부서/팀명 미감지</span>';
+      : (oc.hasOrgImage
+        ? '<span class="audit-chip is-warn">부서/팀명 미감지 · 이미지 내 부서/팀명 판독 시 \'스캔 OCR\' 실행 권장</span>'
+        : '<span class="audit-chip is-warn">부서/팀명 미감지</span>');
     return `
       <div class="audit-box">
         <div class="audit-section-label">참여인력 총괄표 (조직도 이미지 · 부서/팀명 진단)</div>
@@ -709,9 +711,12 @@
       </tr>`;
     }).join('');
 
+    const pageTag = (kp.matchedPages && kp.matchedPages.length)
+      ? `${kp.matchedPages.map(function (p) { return `${p}쪽`; }).join(', ')} · `
+      : '';
     const titleNote = kp.hasFinalCompletedFilter
-      ? `핵심투입인력 유사사업 수행실적 목록 (최종완료 기준 ${kp.verifiedCount}/${kp.totalCount}건 증빙 확인${kp.excludedCount ? ` · 제외 ${kp.excludedCount}건` : ''})`
-      : `핵심투입인력 유사사업 수행실적 목록 (${kp.verifiedCount}/${kp.totalCount}건 증빙 확인)`;
+      ? `핵심투입인력 유사사업 수행실적 목록 (${pageTag}최종완료 기준 ${kp.verifiedCount}/${kp.totalCount}건 증빙 확인${kp.excludedCount ? ` · 제외 ${kp.excludedCount}건` : ''})`
+      : `핵심투입인력 유사사업 수행실적 목록 (${pageTag}${kp.verifiedCount}/${kp.totalCount}건 증빙 확인)`;
 
     return `
       <div class="audit-box">

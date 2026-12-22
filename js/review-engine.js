@@ -59,6 +59,18 @@
     return out.join('\n');
   }
 
+  const KOREAN_SURNAMES_1 = new Set([
+    '김','이','박','최','정','강','조','윤','장','임','한','오','서','신','권','황','안','송','전','홍',
+    '유','고','문','양','손','배','백','허','남','심','노','하','곽','성','차','주','우','구','나','민',
+    '진','지','엄','채','원','천','방','공','현','함','변','염','여','추','도','소','석','선','설','마',
+    '길','연','위','표','명','기','반','왕','금','옥','육','인','맹','제','모','탁','국','어','은','편',
+    '용','예','경','봉','사','부','가','복','태','목','형','계','피','두','감','음','빈','동','온','호',
+    '범','좌','팽','승','간','상','시','갈','단','견','당','화','창','풍','판','류','라','리','로'
+  ]);
+  const KOREAN_SURNAMES_2 = new Set([
+    '남궁','황보','제갈','사공','선우','서문','독고','동방','어금','망절','황목'
+  ]);
+
   const NAME_STOPWORDS = new Set([
     '성명', '이름', '직책', '직위', '등급', '경력', '학력', '소속', '부서', '비고', '참여', '투입',
     '인력', '총괄', '목차', '표지', '일반', '현황', '연혁', '실적', '경영', '신용', '기타', '서식',
@@ -69,14 +81,41 @@
     '솔루션', '한국', '미정', '해당', '없음', '공란', '작성', '요망', '기간', '금액', '비율', '단위',
     '합계', '평균', '항목', '내용', '구분', '번호', '일자', '완료', '종료', '시작', '발급', '유효',
     '제안', '정량', '정성', '평가', '기준', '점수', '배점', '가점', '서류', '사본', '원본', '인감',
-    '법인', '개인', '위임', '신분', '청렴', '보안', '서약', '확약', '동의', '신청', '등록', '신고'
+    '법인', '개인', '위임', '신분', '청렴', '보안', '서약', '확약', '동의', '신청', '등록', '신고',
+    '사업관리', '총괄관리', '품질관리', '기술지원', '시스템', '인프라', '클라우드', '프론트', '백엔드',
+    '데이터', '네트웍', '네트워크', '디자인', '퍼블리', '테스트', '테스터', '컨설팅', '아키텍', '상주',
+    '비상주', '정규직', '계약직', '프리랜', '협력사', '주사업', '전임', '겸임', '공통', '응용', '전산',
+    '통신', '안정화', '고도화', '유지보', '유지관', '기획', '팀원', '담당', '분야', '업무', '역할',
+    '임무', '직급', '연령', '나이', '성별', '출생', '전공', '학과', '학사', '석사', '박사', '고졸',
+    '수행', '예정', '이상', '이하', '이내', '미만', '초과', '포함', '제외', '재무', '매출', '자본',
+    '임원', '직원', '본사', '지사', '신규', '기존', '변경', '수정', '삭제', '추가', '보완', '교체',
+    '최종', '중간', '착수', '준공', '현재', '최근', '이전', '이후', '전체', '일부', '통합', '표준',
+    '체계', '전략', '방안', '절차', '일정', '산출', '성과', '결과', '효과', '안전', '재난', '민원',
+    '정부', '발주', '수요', '주관', '시행', '연구', '교육', '홍보', '영업', '구매', '설치', '제작',
+    '납품', '검수', '하자', '주민', '운전', '면허', '여권', '등기', '국세', '지방', '완납', '중소',
+    '소상', '여성', '장애', '사회', '가족', '친화', '인증', '특허', '장비', '시설', '환경', '도구',
+    '언어', '서버', '화면', '기능', '성능', '백업', '복구', '점검', '로그', '통계', '보고', '회의',
+    '협의', '조정', '승인', '결재', '통보', '안내', '문의', '연락', '주소', '전화', '메일', '소계',
+    '단가', '연봉', '급여', '고용', '근무', '입사', '퇴사', '파견', '출장', '보험', '연금', '건강',
+    '산재', '득실', '수료', '이수', '취득', '발행', '교부', '열람', '출력', '복사', '스캔', '분리',
+    '익명', '가격', '종합', '단독', '공동', '분담', '출자', '지분', '구성', '회원', '응찰', '투찰',
+    '개찰', '낙찰', '긴급', '제한', '지명', '수의', '총액', '적격', '심사'
   ]);
 
-  function isLikelyKoreanName(cand) {
+  function isLikelyKoreanName(cand, opts) {
+    const o = opts || {};
     if (!cand || !/^[가-힣]{2,4}$/.test(cand)) return false;
     if (NAME_STOPWORDS.has(cand)) return false;
-    if (/(?:서|표|증|부|원|청|시|군|구|도|팀|과|실|처|부서|기술|업무|역할|기관|회사|용역|사업|등급|경력|자격|보험|증명|현황|이력|목록|내역|계획|합계)$/.test(cand)) return false;
-    return true;
+    if (/(?:관리|개발|분석|설계|운영|품질|보안|기획|지원|총괄|사업|용역|시스템|플랫폼|포털|데이터|인프라|클라우드|프론트|백엔드|디자인|테스트|컨설팅|상주|정규|계약|협력|전임|겸임|직급|직책|직위|등급|경력|학력|자격|증명|확인|현황|이력|목록|내역|계획|합계|부서|팀장|실장|본부|센터|파트|그룹|부문|기관|회사|업체|공단|공사|대학|학교|전공|학과|졸업|재직|가입|보험|이상|이하|미만|초과|포함|제외|기준|방식|방법|구분|유형|항목|내용|비고|기타|해당|없음|미정|공란|작성|기재|서식|별지|원본|사본|서명|날인|서|표|증|부|원|청|시|군|구|도|팀|과|실|처)$/.test(cand)) return false;
+    if (cand.length === 3) {
+      return KOREAN_SURNAMES_1.has(cand[0]);
+    }
+    if (cand.length === 4) {
+      if (KOREAN_SURNAMES_2.has(cand.slice(0, 2))) return true;
+      return !!(o.fromLabel && KOREAN_SURNAMES_1.has(cand[0]));
+    }
+    // 2-char name: strictly require explicit 성명/이름 label context
+    return !!(o.fromLabel && KOREAN_SURNAMES_1.has(cand[0]));
   }
 
   function parseStartOrEndYM(raw, isEnd) {
@@ -149,7 +188,8 @@
         pageNumber: pg.pageNumber || 1,
         text: stripTocBlock(pg.text || ''),
         hasEmbeddedImage: !!pg.hasEmbeddedImage,
-        isScanned: !!pg.isScanned
+        isScanned: !!pg.isScanned,
+        ocrApplied: !!pg.ocrApplied
       };
     });
   }
@@ -157,22 +197,23 @@
   function extractPersonResumeBlocks(combinedBody, people) {
     const blocks = {};
     if (!combinedBody || !people || !people.length) return blocks;
-    const startSearch = combinedBody.search(/(?:이\s*력\s*사\s*항|개\s*인\s*별\s*이\s*력|참\s*여\s*인\s*력\s*이\s*력|상\s*세\s*경\s*력)/);
-    const baseText = startSearch >= 0 ? combinedBody.slice(startSearch) : combinedBody;
+    const normBody = combinedBody.replace(/([가-힣])[ \t]([가-힣])[ \t]([가-힣])(?=[ \t\|\n]|$)/g, '$1$2$3');
+    const startSearch = normBody.search(/(?:이\s*력\s*사\s*항|개\s*인\s*별\s*이\s*력|참\s*여\s*인\s*력\s*이\s*력|상\s*세\s*경\s*력)/);
+    const baseText = startSearch >= 0 ? normBody.slice(startSearch) : normBody;
     const majorStopRe = /\n\s*(?:\[?\s*별지\s*제?\s*(?:[4-9]|\d{2})\s*호|주요사업실적|유사용역\s*수행실적\s*총괄|용역이행실적증명서|실적증명서|이행실적증명서|수행실적증명서|경영상태|신용평가등급확인서|행정처분확인서|재\s*직\s*증\s*명\s*서|4\s*대\s*(?:사회\s*)?보험|사\s*업\s*장\s*가\s*입\s*자\s*명\s*부|경\s*력\s*증\s*명\s*서|자\s*격\s*증\s*사\s*본|졸\s*업\s*증\s*명\s*서|학\s*력\s*증\s*명\s*서|학\s*위\s*수\s*여\s*증\s*명\s*서)/;
 
     // Collect anchor positions for each person (prefer heading/label style like "성명: 홍길동")
     const anchors = people.map(function (p) {
-      const labelRe = new RegExp('(?:성\\s*명|이\\s*름)\\s*[:：\\|]?\\s*' + p.name);
+      const labelRe = new RegExp('(?:성\\s*명|이\\s*름)\\s*[:：\\|\\n]?\\s*' + p.name);
       const lm = baseText.match(labelRe);
       let pos = lm ? lm.index : baseText.indexOf(p.name);
       // Fallback: search full body if not found after resume header
       if (pos < 0) {
-        const lm2 = combinedBody.match(labelRe);
+        const lm2 = normBody.match(labelRe);
         if (lm2) {
-          return { name: p.name, text: combinedBody, pos: lm2.index };
+          return { name: p.name, text: normBody, pos: lm2.index };
         }
-        return { name: p.name, text: combinedBody, pos: combinedBody.indexOf(p.name) };
+        return { name: p.name, text: normBody, pos: normBody.indexOf(p.name) };
       }
       return { name: p.name, text: baseText, pos };
     }).filter(function (a) { return a.pos >= 0; });
@@ -181,7 +222,7 @@
     anchors.sort(function (a, b) { return a.pos - b.pos; });
     for (let i = 0; i < anchors.length; i += 1) {
       const cur = anchors[i];
-      let endPos = Math.min(cur.text.length, cur.pos + 2500);
+      let endPos = Math.min(cur.text.length, cur.pos + 4000);
       for (let j = i + 1; j < anchors.length; j += 1) {
         if (anchors[j].text === cur.text && anchors[j].pos > cur.pos + 20) {
           endPos = Math.min(endPos, anchors[j].pos);
@@ -349,6 +390,26 @@
     return union > 0 ? inter / union : 0;
   }
 
+  function strictDupTitleKey(title) {
+    // Preserve years (2023년/2024년), phases (1차/2차/1단계), and action nouns (구축/고도화/유지보수/운영)
+    return String(title || '')
+      .replace(/^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[\-·•*])\s*/, '')
+      .replace(/(?:19|20)\d{2}[.\-\/년]\s*\d{1,2}(?:[.\-\/월]\s*\d{1,2}일?)?\s*(?:~|∼|–|-|부터)\s*(?:(?:19|20)\d{2}[.\-\/년]\s*\d{1,2}(?:[.\-\/월]\s*\d{1,2}일?)?|현재)/g, '')
+      .replace(/[\[\]().,:：·\-_/]/g, '')
+      .replace(/\s+/g, '')
+      .toLowerCase();
+  }
+
+  function parsePeriodSpan(periodStr) {
+    if (!periodStr) return null;
+    const m = String(periodStr).match(/((?:19|20)\d{2}\s*[.\-\/년]\s*\d{1,2}(?:\s*[.\-\/월]\s*\d{1,2}\s*일?|\s*월?)?)\s*(?:~|∼|–|부터|\s-\s)\s*((?:19|20)\d{2}\s*[.\-\/년]\s*\d{1,2}(?:\s*[.\-\/월]\s*\d{1,2}\s*일?|\s*월?)?|현재|재직중|진행중)/);
+    if (!m) return null;
+    const s = parseStartOrEndYM(m[1], false);
+    const e = parseStartOrEndYM(m[2], true);
+    if (!s || !s.valid || !e || !e.valid || s.idx > e.idx) return null;
+    return { sIdx: s.idx, eIdx: e.idx };
+  }
+
   function extractPersonProjectsAndDuplicates(personBlock) {
     const lines = String(personBlock || '').split('\n');
     const projects = [];
@@ -389,21 +450,32 @@
       projects.push({ title: title.slice(0, 60), period, client, rawLine: line });
     }
 
-    // Detect duplicate projects within the same person's resume
+    // Strict duplicate detection: exact normalized title match AND non-disjoint periods
     const clusters = [];
     for (let i = 0; i < projects.length; i += 1) {
       const p = projects[i];
-      const norm = normalizeProjectTitleKey(p.title);
+      const norm = strictDupTitleKey(p.title);
       if (norm.length < 4) continue;
+      const span = parsePeriodSpan(p.period);
       let matched = null;
       for (let c = 0; c < clusters.length; c += 1) {
-        if (clusters[c].norm === norm || jaccardSimilarity(clusters[c].title, p.title) >= 0.85) {
-          matched = clusters[c];
-          break;
+        if (clusters[c].norm !== norm) continue;
+        // If both have valid disjoint periods, treat as separate annual/renewal contracts
+        if (span && clusters[c].spans.length > 0) {
+          const allDisjoint = clusters[c].spans.every(function (cs) {
+            return span.eIdx < cs.sIdx || cs.eIdx < span.sIdx;
+          });
+          if (allDisjoint) continue;
         }
+        matched = clusters[c];
+        break;
       }
-      if (matched) matched.count += 1;
-      else clusters.push({ title: p.title, norm, count: 1 });
+      if (matched) {
+        matched.count += 1;
+        if (span) matched.spans.push(span);
+      } else {
+        clusters.push({ title: p.title, norm, count: 1, spans: span ? [span] : [] });
+      }
     }
 
     const duplicates = clusters
@@ -417,9 +489,10 @@
     const bodyTexts = (docs || []).map(function (d) {
       return { doc: d, body: stripTocBlock(d.text || '') };
     });
-    const combinedBody = bodyTexts.map(function (x) { return x.body; }).join('\n\n');
     const entries = [];
     const seenMap = new Map();
+    const matchedPages = [];
+    const seenMatchedPage = new Set();
 
     function pushKeyProj(personName, proj, isFinalCompleted) {
       const cleanTitle = String(proj.title || '')
@@ -433,6 +506,7 @@
         if (isFinalCompleted) seenMap.get(key).isFinalCompleted = true;
         return;
       }
+      if (entries.length >= 10) return;
       const rec = {
         personName: personName || '핵심인력(PM)',
         projectName: cleanTitle || proj.title,
@@ -444,16 +518,15 @@
       entries.push(rec);
     }
 
-    // ONLY scan dedicated "핵심투입인력 / 주요 참여인력 유사사업 수행실적" sections
-    // (Do NOT pull general career history from 참여인력 이력사항!)
-    const kpHeadingRe = /(?:핵\s*심\s*(?:투\s*입|참\s*여)?\s*인\s*력|주\s*요\s*(?:투\s*입|참\s*여)\s*인\s*력|투\s*입\s*인\s*력|사\s*업\s*책\s*임\s*자|PM)[^\n]{0,25}(?:유\s*사\s*(?:사\s*업|용\s*역)|수\s*행\s*실\s*적|주\s*요\s*실\s*적)/gi;
-    let kh;
-    while ((kh = kpHeadingRe.exec(combinedBody)) !== null) {
-      let kpSlice = combinedBody.slice(kh.index, kh.index + 3200);
-      const stopM = kpSlice.slice(30).match(/\n\s*(?:\[?\s*별지\s*제?\s*(?:[4-9]|\d{2})\s*호|경\s*영\s*상\s*태|경\s*영\s*실\s*태|신용평가등급확인서|행정처분확인서|이\s*력\s*사\s*항|참\s*여\s*인\s*력\s*이\s*력|용\s*역\s*이\s*행\s*실\s*적\s*증\s*명\s*서|실\s*적\s*증\s*명\s*서)/);
-      if (stopM) kpSlice = kpSlice.slice(0, 30 + stopM.index);
-      const kpLines = kpSlice.split('\n');
+    const kpDedicatedHeadingRe = /(?:(?:핵\s*심\s*(?:투\s*입|참\s*여)?\s*인\s*력|주\s*요\s*(?:투\s*입|참\s*여)\s*인\s*력|사\s*업\s*책\s*임\s*자|핵\s*심\s*인\s*력|\(\s*PM\s*\))[^\n]{0,30}(?:유\s*사\s*(?:사\s*업|용\s*역)|수\s*행\s*실\s*적)|(?:^|\n)\s*(?:\d+[.\)]|[가-하]\.|[■□●○▪▫\-·*])?\s*PM\s*(?:유\s*사\s*(?:사\s*업|용\s*역)|수\s*행\s*실\s*적))/i;
+    const isResumePageRe = /(?:참\s*여\s*인\s*력\s*이\s*력|개\s*인\s*별\s*이\s*력|기\s*술\s*자\s*이\s*력|이\s*력\s*사\s*항)/;
+    const hasResumeBioFieldsRe = /(?:생\s*년\s*월\s*일|최\s*종\s*학\s*력|학\s*교\s*명|본\s*사\s*업\s*참\s*여\s*임\s*무)/;
+    const isCertPageRe = /^\s*(?:\[?\s*별지[^\n]*\n)?[^\n]{0,40}(?:용\s*역\s*이\s*행\s*실\s*적\s*증\s*명\s*서|실\s*적\s*증\s*명\s*서|경\s*력\s*증\s*명\s*서|재\s*직\s*증\s*명\s*서|4\s*대\s*(?:사회\s*)?보험|졸\s*업\s*증\s*명\s*서|신\s*용\s*평\s*가\s*등\s*급\s*확\s*인\s*서)/;
+    const kpSliceStopRe = /\n\s*(?:\[\d+쪽|참\s*여\s*인\s*력\s*이\s*력|개\s*인\s*별\s*이\s*력|이\s*력\s*사\s*항|경\s*력\s*사\s*항|용\s*역\s*이\s*행\s*실\s*적\s*증\s*명\s*서|실\s*적\s*증\s*명\s*서|경\s*영\s*상\s*태|경\s*영\s*실\s*태|신용평가등급확인서|행정처분확인서|\[?\s*별지\s*제?\s*(?:[4-9]|\d{2})\s*호)/;
+
+    function parseKpLines(kpLines) {
       for (let i = 1; i < kpLines.length; i += 1) {
+        if (entries.length >= 10) break;
         const ln = kpLines[i].trim();
         if (!ln) continue;
         // Support 2-line wrapped PDF table rows (date range or status tag on next line)
@@ -475,6 +548,51 @@
         });
       }
     }
+
+    (docs || []).forEach(function (doc) {
+      const hasMultiPages = Array.isArray(doc.pages) && doc.pages.length > 1;
+      if (hasMultiPages) {
+        const docPages = getDocPagesNormalized(doc);
+        docPages.forEach(function (pg) {
+          if (entries.length >= 10 || !pg.text) return;
+          if (isCertPageRe.test(pg.text.slice(0, 200))) return;
+          const head350 = pg.text.slice(0, 350);
+          const first8Lines = pg.text.split('\n').map(function (l) { return l.trim(); }).filter(Boolean).slice(0, 8).join('\n');
+          const hasHeading = kpDedicatedHeadingRe.test(head350) || kpDedicatedHeadingRe.test(first8Lines);
+          if (!hasHeading) return;
+          // Exclude resume pages strictly
+          if (isResumePageRe.test(pg.text.slice(0, 250))) return;
+          if (hasResumeBioFieldsRe.test(pg.text.slice(0, 450)) && !kpDedicatedHeadingRe.test(pg.text.slice(0, 180))) return;
+
+          const hm = pg.text.match(kpDedicatedHeadingRe);
+          let kpSlice = pg.text.slice(hm ? hm.index : 0, (hm ? hm.index : 0) + 2500);
+          const stopM = kpSlice.slice(30).match(kpSliceStopRe);
+          if (stopM) kpSlice = kpSlice.slice(0, 30 + stopM.index);
+
+          if (!seenMatchedPage.has(pg.pageNumber)) {
+            seenMatchedPage.add(pg.pageNumber);
+            matchedPages.push(pg.pageNumber);
+          }
+          parseKpLines(kpSlice.split('\n'));
+        });
+      } else {
+        // Single-page / virtual docs (HWP or test docs): strictly slice dedicated heading outside 이력사항
+        const body = stripTocBlock(doc.text || '');
+        const kpGlobalRe = new RegExp(kpDedicatedHeadingRe.source, 'gi');
+        let kh;
+        while ((kh = kpGlobalRe.exec(body)) !== null && entries.length < 10) {
+          // Skip if heading sits inside an 이력사항 block
+          const prevCtx = body.slice(Math.max(0, kh.index - 220), kh.index);
+          if (isResumePageRe.test(prevCtx) && !/(?:총\s*괄\s*표|참\s*여\s*인\s*력\s*현\s*황|\[\d+쪽)/.test(prevCtx.slice(-120))) {
+            continue;
+          }
+          let kpSlice = body.slice(kh.index, kh.index + 2500);
+          const stopM = kpSlice.slice(30).match(kpSliceStopRe);
+          if (stopM) kpSlice = kpSlice.slice(0, 30 + stopM.index);
+          parseKpLines(kpSlice.split('\n'));
+        }
+      }
+    });
 
     // If ANY project in the dedicated section carries (최종완료), ONLY require/verify those!
     const hasFinalCompletedFilter = entries.some(function (e) { return e.isFinalCompleted; });
@@ -542,6 +660,7 @@
     const verifiedCount = requiredEntries.filter(function (e) { return e.evidenceFound; }).length;
     return {
       entries: checkedEntries,
+      matchedPages,
       totalCount: requiredEntries.length,
       allEntriesCount: checkedEntries.length,
       excludedCount: checkedEntries.length - requiredEntries.length,
@@ -551,19 +670,36 @@
     };
   }
 
+  function collapseSpacedKoreanCell(cell) {
+    let s = String(cell || '').trim();
+    if (!s) return '';
+    s = s.replace(/([가-힣A-Za-z0-9])\s*([\/·])\s*([가-힣A-Za-z0-9])/g, '$1$2$3');
+    const parts = s.split(/\s+/);
+    if (parts.length >= 2) {
+      const shortCount = parts.filter(function (p) { return p.length === 1; }).length;
+      if (shortCount / parts.length >= 0.5) {
+        s = parts.join('');
+      } else {
+        s = s.replace(/([가-힣0-9])\s+(본부|부|팀|실|센터|파트|그룹|부문|단|반)(?=$|[\s\|\]\)\/,·\-:：>→])/g, '$1$2');
+      }
+    }
+    return s;
+  }
+
   function analyzePersonnelOrgChart(docs) {
     const allPages = [];
     (docs || []).forEach(function (d) {
       getDocPagesNormalized(d).forEach(function (pg) { allPages.push(pg); });
     });
 
-    const orgPageRe = /(?:참\s*여\s*인\s*력\s*총\s*괄|투\s*입\s*인\s*력\s*총\s*괄|인\s*력\s*총\s*괄\s*표?|조\s*직\s*도|사\s*업\s*수\s*행\s*조\s*직|투\s*입\s*계\s*획|인\s*력\s*투\s*입\s*계\s*획)/;
+    const orgPageRe = /(?:참\s*여\s*인\s*력\s*총\s*괄|투\s*입\s*인\s*력\s*총\s*괄|인\s*력\s*총\s*괄\s*표?|조\s*직\s*도|사\s*업\s*수\s*행\s*조\s*직|사\s*업\s*수\s*행\s*체\s*계|추\s*진\s*조\s*직|조\s*직\s*구\s*성|조\s*직\s*및\s*인\s*원|인\s*력\s*구\s*성|인\s*력\s*편\s*성|투\s*입\s*계\s*획|인\s*력\s*투\s*입\s*계\s*획)/;
     const matchedPages = allPages.filter(function (pg) {
       return pg.text && orgPageRe.test(pg.text);
     });
 
     const hasOrgPage = matchedPages.length > 0;
     const hasOrgImage = matchedPages.some(function (pg) { return pg.hasEmbeddedImage; });
+    const ocrApplied = matchedPages.some(function (pg) { return pg.ocrApplied; });
 
     const teamStopWords = new Set([
       '1부', '2부', '3부', '각부', '일부', '첨부', '세부', '여부', '정부', '내부', '외부',
@@ -572,23 +708,59 @@
       '부분', '부서', '부서명', '팀명', '본점', '제출부', '원본', '사본', '동부', '서부',
       '남부', '북부', '해당부', '납부', '배부', '교부', '지출부', '수행실적', '유사실적',
       '투입실적', '보유실적', '재직사실', '가입자명부', '총괄표', '조직도', '투입계획',
-      '소속부서', '담당부서', '관련부서', '인력부'
+      '소속부서', '담당부서', '관련부서', '인력부', '결과', '성과', '효과', '통과', '초과',
+      '경과', '학과', '과업', '과제', '해당과', '부과', '분과', '인력총괄표', '사업수행조직'
     ]);
 
     const teamNames = [];
     const seenTeams = new Set();
-    const teamRe = /(?:^|[\s\|\[\(\/,·\-:：>→])([가-힣A-Za-z0-9]{1,12}(?:본부|사업부|개발부|관리부|운영부|기획부|지원부|부|팀|실|센터|파트)|PMO)(?=$|[\s\|\]\)\/,·\-:：>→])/g;
+    const teamRe = /(?:^|[\s\|\[\(\,:：>→])([가-힣A-Za-z0-9\/·]{1,16}(?:본부|사업부|개발부|관리부|운영부|기획부|지원부|기술부|영업부|연구부|부문|그룹|팀|실|센터|파트|추진단|자문단|사업단|지원단|전담단|개발단|지원반|운영반|전담반|연구소|부|과)|PMO|TFT|QA\/QC|QA|QC)(?=$|[\s\|\]\),:：>→])/g;
+    const pureSuffixRe = /^(?:본부|팀|실|센터|파트|그룹|부문|단|반)$/;
 
     matchedPages.forEach(function (pg) {
+      const rawLines = pg.text.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+      // Merge wrapped 2-line org box labels (e.g. "품질관리\n팀" or "...  PMO  품질관리\n팀" -> "품질관리팀")
+      const mergedLines = [];
+      for (let i = 0; i < rawLines.length; i += 1) {
+        const cur = rawLines[i];
+        const nxt = i + 1 < rawLines.length ? rawLines[i + 1] : '';
+        if (nxt && pureSuffixRe.test(nxt)) {
+          const curCells = cur.split(/(?:[ \t]{2,}|\t|\|)/);
+          const lastCell = (curCells[curCells.length - 1] || '').trim();
+          if (/^[가-힣A-Za-z0-9\/·\s]{2,14}$/.test(lastCell)) {
+            curCells[curCells.length - 1] = collapseSpacedKoreanCell(lastCell) + nxt;
+            mergedLines.push(curCells.join('  '));
+            i += 1;
+            continue;
+          }
+        }
+        mergedLines.push(cur);
+      }
+
+      const cellStreamParts = [];
+      mergedLines.forEach(function (line) {
+        const cells = line.split(/(?:[ \t]{2,}|\t|\||,|;)/);
+        cells.forEach(function (c) {
+          const cleaned = collapseSpacedKoreanCell(c);
+          if (cleaned) cellStreamParts.push(cleaned);
+        });
+      });
+      const streamText = cellStreamParts.join('  ');
+
       let tm;
-      while ((tm = teamRe.exec(pg.text)) !== null) {
+      teamRe.lastIndex = 0;
+      while ((tm = teamRe.exec(streamText)) !== null) {
         const cand = tm[1].trim();
         if (!cand || seenTeams.has(cand) || teamStopWords.has(cand)) continue;
-        if (/^\d+(?:부|팀|실|센터|파트)$/.test(cand)) continue;
-        if (cand !== 'PMO' && cand.length < 2) continue;
-        // Require >=2 chars before single-char suffixes 부/실/팀 to cut common noun false positives
-        if (cand !== 'PMO' && /[부실]$/.test(cand) && cand.length < 3) continue;
-        if (/(?:사실|실적|명부|등기부|일부|각부|첨부|세부|여부|정부|내부|외부|전부|현실|부실|실무|실시|실행|과실|손실)$/.test(cand)) continue;
+        if (/^\d+(?:부|팀|실|센터|파트|과)$/.test(cand)) continue;
+        if (/^(?:PMO|TFT|QA\/QC|QA|QC)$/.test(cand)) {
+          seenTeams.add(cand);
+          teamNames.push(cand);
+          continue;
+        }
+        if (cand.length < 2) continue;
+        if (/[부실과]$/.test(cand) && cand.length < 3) continue;
+        if (/(?:사실|실적|명부|등기부|일부|각부|첨부|세부|여부|정부|내부|외부|전부|현실|부실|실무|실시|실행|과실|손실|결과|성과|효과|통과|초과|경과|학과|과업|과제)$/.test(cand)) continue;
         if (/(?:부서명|팀명|수행부|담당부|제출부)$/.test(cand)) continue;
         seenTeams.add(cand);
         teamNames.push(cand);
@@ -596,7 +768,7 @@
     });
 
     const combinedMatchedText = matchedPages.map(function (pg) { return pg.text; }).join('\n');
-    const hasTextOrgStructure = /(?:PM|사업책임자|총괄책임자)/.test(combinedMatchedText) && /(?:본부|팀|실|센터|파트|PMO|역할|담당)/.test(combinedMatchedText);
+    const hasTextOrgStructure = /(?:PM|사업책임자|총괄책임자)/.test(combinedMatchedText) && /(?:본부|팀|실|센터|파트|그룹|부문|단|반|PMO|역할|담당)/.test(combinedMatchedText);
 
     return {
       hasOrgPage,
@@ -604,10 +776,12 @@
         return {
           fileName: pg.fileName,
           pageNumber: pg.pageNumber,
-          hasEmbeddedImage: pg.hasEmbeddedImage
+          hasEmbeddedImage: pg.hasEmbeddedImage,
+          ocrApplied: pg.ocrApplied
         };
       }),
       hasOrgImage,
+      ocrApplied,
       hasTextOrgStructure,
       teamNames: teamNames.slice(0, 20)
     };
@@ -701,10 +875,10 @@
     const evCutMatch = pSlice.slice(120).match(/\n\s*(?:재\s*직\s*증\s*명\s*서|4\s*대\s*(?:사회\s*)?보험|사\s*업\s*장\s*가\s*입\s*자\s*명\s*부|경\s*력\s*증\s*명\s*서|자\s*격\s*증\s*사\s*본|졸\s*업\s*증\s*명\s*서|학\s*력\s*증\s*명\s*서|학\s*위\s*수\s*여\s*증\s*명\s*서|신용평가등급확인서|용역이행실적증명서|실적증명서)/);
     if (evCutMatch) pSlice = pSlice.slice(0, 120 + evCutMatch.index);
 
-    // 1. Extract participant names
+    // 1. Extract participant names across ALL normalized pages (not limited to first 8,500 chars)
     const peopleMap = new Map();
-    function addPerson(name, roleHint) {
-      if (!isLikelyKoreanName(name)) return;
+    function addPerson(name, roleHint, opts) {
+      if (!isLikelyKoreanName(name, opts)) return;
       if (!peopleMap.has(name)) {
         peopleMap.set(name, { name, roleHint: roleHint || '' });
       } else if (roleHint && !peopleMap.get(name).roleHint) {
@@ -732,12 +906,68 @@
       }
     }
 
-    const nameLabelRe = /(?:성\s*명|이\s*름)\s*[:：\|]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|팀장)/g;
+    const skipNameCertPageRe = /^\s*(?:\[?\s*별지[^\n]*\n)?[^\n]{0,40}(?:신용평가등급확인서|용역이행실적증명서|실적증명서|행정처분확인서)/;
+    const allPagesForNames = [];
+    (docs || []).forEach(function (d) {
+      getDocPagesNormalized(d).forEach(function (pg) { allPagesForNames.push(pg); });
+    });
+
+    // Priority 1 (Authoritative): explicit 성명/이름 labels, wrapped cells, & table column mapping
+    const nameInlineLabelRe = /(?:성\s*명|이\s*름)\s*[:：\|\t]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|팀장|수석|책임|선임|주임)/g;
+    const nameOnlyHeaderRe = /^\s*(?:성\s*명|이\s*름)\s*[:：\|]?\s*$/;
     let m;
-    while ((m = nameLabelRe.exec(pSliceNorm)) !== null) {
-      addPerson(m[1], '');
-    }
-    const roleNameRe = /(?:PM|사업책임자|PL|개발팀장|분석팀장|설계팀장|팀장|수석|책임|선임|주임|연구원|부장|차장|과장|대리)\s*(?:\([^)]{0,10}\))?\s*[:：\|]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|특급|고급|중급|초급|\d{2,4}[.\-])/g;
+
+    allPagesForNames.forEach(function (pg) {
+      if (!pg.text || skipNameCertPageRe.test(pg.text.slice(0, 200))) return;
+      const pageNorm = pg.text.replace(/([가-힣])[ \t]([가-힣])[ \t]([가-힣])(?=[ \t\|\n]|$)/g, '$1$2$3');
+
+      // 1A. Inline "성명: 홍길동"
+      nameInlineLabelRe.lastIndex = 0;
+      while ((m = nameInlineLabelRe.exec(pageNorm)) !== null) {
+        addPerson(m[1], '', { fromLabel: true });
+      }
+
+      // 1B. Wrapped next-line "성명\n박민수"
+      const pgLines = pageNorm.split('\n');
+      for (let li = 0; li < pgLines.length - 1; li += 1) {
+        if (nameOnlyHeaderRe.test(pgLines[li])) {
+          for (let k = li + 1; k <= Math.min(li + 2, pgLines.length - 1); k += 1) {
+            const nxt = pgLines[k].trim();
+            if (!nxt) continue;
+            const tokM = nxt.match(/^([가-힣]{2,4})(?:\s|$)/);
+            if (tokM) addPerson(tokM[1], '', { fromLabel: true });
+            break;
+          }
+        }
+      }
+
+      // 1C. Table header column mapping (line has column "성명" or "이름")
+      for (let li = 0; li < pgLines.length - 1; li += 1) {
+        const line = pgLines[li].trim();
+        if (!line) continue;
+        const sepRe = line.indexOf('|') >= 0 ? /\s*\|\s*/ : (line.indexOf('\t') >= 0 ? /\t+/ : /[ ]{2,}/);
+        const headers = line.split(sepRe).map(function (c) { return c.trim(); });
+        if (headers.length < 2) continue;
+        const nameColIdx = headers.findIndex(function (h) { return /^(?:성\s*명|이\s*름)$/.test(h); });
+        if (nameColIdx < 0) continue;
+        for (let r = li + 1; r < pgLines.length; r += 1) {
+          const rowLine = pgLines[r].trim();
+          if (!rowLine) break;
+          if (/^(?:\[?\s*별지|※|참여인력\s*이력|핵심투입인력|신용평가|실적증명서|경영상태)/.test(rowLine)) break;
+          const cols = rowLine.split(sepRe).map(function (c) { return c.trim(); });
+          if (cols.length <= nameColIdx) continue;
+          const rawCell = cols[nameColIdx].replace(/\s+(?:부장|차장|과장|대리|사원|주임|이사|상무|전무|대표이사|수석|책임|선임|연구원|특급|고급|중급|초급).*$/, '').trim();
+          const roleHint = (cols.find(function (c) { return /^(?:PM|사업책임자|PL|개발팀장|분석팀장|설계팀장|팀장)$/i.test(c); }) || '');
+          if (/^[가-힣]{2,4}$/.test(rawCell)) {
+            addPerson(rawCell, roleHint, { fromLabel: true });
+            if (/(?:특급|고급|중급|초급|\d{1,3}\s*%)/.test(rowLine)) recordSummaryCareer(rawCell, rowLine);
+          }
+        }
+      }
+    });
+
+    // Priority 2 (Safe 총괄표 / role extraction — NEVER grab column 1 randomly)
+    const roleNameRe = /(?:PM|사업책임자|PL|개발팀장|분석팀장|설계팀장|팀장)\s*(?:\([^)]{0,10}\))?\s*[:：\|]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|특급|고급|중급|초급|\d{2,4}[.\-])/g;
     while ((m = roleNameRe.exec(pSliceNorm)) !== null) {
       const prefix = m[0].split(/[:：\|\s]/)[0];
       addPerson(m[1], prefix);
@@ -746,16 +976,17 @@
       const rowLn = pSliceNorm.slice(lnStart, lnEnd >= 0 ? lnEnd : pSliceNorm.length);
       if (/(?:특급|고급|중급|초급|\d{1,3}\s*%)/.test(rowLn)) recordSummaryCareer(m[1], rowLn);
     }
-    // Tabular row match allowing birthdate/department/rank between name and grade/years/%
-    const tabRowRe = /(?:^|\n|\|)\s*(?:\d+[.\)]?\s*)?(?:PM|사업책임자|PL|팀장|실장|개발|분석|설계|운영|품질|보안)?\s*\|?\s*([가-힣]{2,4})\s+(?:[^\n]{0,35}?(?:부장|차장|과장|대리|이사|대표이사|팀장|실장|특급기술자|고급기술자|중급기술자|초급기술자|특급|고급|중급|초급))/g;
-    while ((m = tabRowRe.exec(pSliceNorm)) !== null) {
+
+    // Name-immediately-before-rank/grade matcher (e.g. "| 사업관리 | 홍길동 부장 | 특급기술자 |")
+    const nameBeforeRankRe = /(?:^|[\s\|])([가-힣]{3,4})\s+(?:부장|차장|과장|대리|사원|주임|이사|상무|전무|대표이사|수석|책임|선임|연구원|특급기술자|고급기술자|중급기술자|초급기술자)(?=\s|$|[,/\|(])/g;
+    while ((m = nameBeforeRankRe.exec(pSliceNorm)) !== null) {
       addPerson(m[1], '');
       const lnStart = pSliceNorm.lastIndexOf('\n', m.index) + 1;
       const lnEnd = pSliceNorm.indexOf('\n', m.index);
       const rowLn = pSliceNorm.slice(lnStart, lnEnd >= 0 ? lnEnd : pSliceNorm.length);
       if (/(?:특급|고급|중급|초급|\d{1,3}\s*%)/.test(rowLn)) recordSummaryCareer(m[1], rowLn);
     }
-    const people = Array.from(peopleMap.values()).slice(0, 15);
+    const people = Array.from(peopleMap.values()).slice(0, 25);
 
     // 2. Content completeness checks (whitespace-tolerant!)
     const placeholderMatches = [];
@@ -1897,7 +2128,9 @@
         } else if (orgResult.hasOrgImage && orgResult.teamNames.length === 0) {
           status = 'warn';
           finding = `총괄표/조직도(${pageDesc})에 조직도 이미지는 감지되었으나, 부서명/팀명 텍스트가 판독되지 않았습니다.`;
-          actionGuide = '이미지 안의 부서명/팀명이 제대로 기재되었는지 OCR 실행 또는 스캔 뷰어로 확인하세요.';
+          actionGuide = orgResult.ocrApplied
+            ? 'OCR 실행 후에도 부서명/팀명이 판독되지 않았습니다. 스캔 뷰어에서 조직도 이미지를 직접 확인하세요.'
+            : '이미지 안의 부서명/팀명을 판독하려면 \'스캔 OCR\' 실행(또는 자동 로컬 OCR 활성화)을 권장합니다.';
           evidence = `${pageDesc} · 이미지 O · 팀/부서 텍스트 미감지`;
         } else {
           status = 'fail';
