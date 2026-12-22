@@ -2428,7 +2428,10 @@
   }
 
   function parseFlexibleEndDate(raw, utils) {
-    let s = String(raw || '').trim();
+    let s = String(raw || '').trim()
+      .replace(/^['‘’\s]+|['‘’\s]+$/g, '')
+      .replace(/[,;|]+$/g, '')
+      .trim();
     const twoDigitFull = s.match(/^(\d{2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.?\s*$/);
     if (twoDigitFull) {
       const yy = parseInt(twoDigitFull[1], 10);
@@ -2454,27 +2457,100 @@
     const entries = [];
     const seen = new Set();
     const lines = String(perfSlice || '').split('\n');
-    const dateToken = '(?:20\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*\\.?\\s*일?|\\s*\\.?\\s*월?)|\\d{2}\\.\\d{1,2}\\.\\d{1,2}\\.?)';
-    const rangeRe = new RegExp('(' + dateToken + ')\\s*(?:(?:~|∼|–|부터)\\s*(?:\\/\\s*)?|-\\s*(?:\\/\\s*)?)(' + dateToken + ')', 'g');
-    const explicitEndRe = new RegExp('(?:종료일|완료일|준공일|이행완료일|납품일|사업종료)\\s*[:：]?\\s*(' + dateToken + ')', 'g');
-    const singleFullRe = /(?:20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*\.?\s*일?|\b\d{2}\.\d{1,2}\.\d{1,2}\.?)/g;
+    const dateToken = '(?:20\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*\\.?\\s*일?|\\s*\\.?\\s*월?)|[\'‘’]?\\d{2}\\s*\\.\\s*\\d{1,2}(?:\\s*\\.\\s*\\d{1,2}\\s*\\.?|\\s*\\.?))';
+    const rangeRe = new RegExp('(' + dateToken + ')\\s*(?:(?:~|∼|〜|–|—|−|부터)\\s*(?:\\/\\s*)?|-\\s*(?:\\/\\s*)?)(' + dateToken + ')', 'g');
+    const explicitEndRe = new RegExp('(?:이행\\s*완료\\s*일자?|용역\\s*완료\\s*일자?|사업\\s*완료\\s*일자?|납품\\s*완료\\s*일자?|준공\\s*년?월?일자?|완료\\s*일자?|종료\\s*일자?|납품\\s*일자?|사업\\s*종료)\\s*[:：|\\s]*(' + dateToken + ')', 'g');
+    const bareEndLabelRe = /^\s*(?:\|?\s*)?(?:이행\s*완료\s*일자?|용역\s*완료\s*일자?|사업\s*완료\s*일자?|납품\s*완료\s*일자?|준공\s*년?월?일자?|완료\s*일자?|종료\s*일자?|납품\s*일자?|사업\s*종료)\s*[:：|]?\s*$/;
+    const barePeriodLabelRe = /^\s*(?:\|?\s*)?(?:계약|용역|이행|사업|수행|과업)\s*기간\s*[:：|]?\s*$/;
+    const trailingRangeRe = new RegExp('(' + dateToken + ')\\s*(?:~|∼|〜|–|—|−|-|부터)\\s*$');
+    const leadingDateRe = new RegExp('^\\s*(' + dateToken + ')');
+    const singleFullRe = /(?:20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*\.?\s*일?|['‘’]?\b\d{2}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}\s*\.?)/g;
 
     function pushEntry(dateObj, line) {
       if (!dateObj) return;
-      const preview = line.trim().slice(0, 65);
+      const preview = String(line || '').trim().slice(0, 65);
       const key = `${dateObj.iso}|${preview}`;
       if (seen.has(key)) return;
       seen.add(key);
       entries.push({ dateObj, linePreview: preview });
     }
 
+    function nextNonEmptyIndex(fromIdx) {
+      for (let k = fromIdx + 1; k <= Math.min(fromIdx + 2, lines.length - 1); k += 1) {
+        if (lines[k].trim()) return k;
+      }
+      return -1;
+    }
+
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i].trim();
       if (!line) continue;
-      if (/^(?:발급일|발행일|작성일|공고일|유효기간|만료일|제출일)/.test(line)) continue;
-      if (/(?:유효기간|만료일|발급일|발행일)\s*[:：]/.test(line)) continue;
+      if (/^(?:발급일|발급일자|발행일|작성일|공고일|유효기간|만료일|제출일|계약일자|계약일(?:\s*[:：|]|$)|생년월일|설립일)/.test(line)) continue;
+      if (/(?:유효기간|만료일|발급일자?|발행일|작성일|계약일자?)\s*[:：|]/.test(line)) continue;
 
       let matchedOnLine = false;
+
+      // Priority 0a: 2-line wrapped date range (e.g. "2020.07.06. ~\n2022.12.20.")
+      if (trailingRangeRe.test(line)) {
+        const ni = nextNonEmptyIndex(i);
+        if (ni > i) {
+          const nextLine = lines[ni].trim();
+          const lm = nextLine.match(leadingDateRe);
+          if (lm && lm[1]) {
+            const endDt = parseFlexibleEndDate(lm[1], utils);
+            if (endDt) {
+              pushEntry(endDt, line + ' ' + nextLine);
+              i = ni;
+              continue;
+            }
+          }
+        }
+      }
+
+      // Priority 0b: Bare completion/period label on its own line -> inspect next line
+      if (bareEndLabelRe.test(line) || barePeriodLabelRe.test(line)) {
+        const ni = nextNonEmptyIndex(i);
+        if (ni > i) {
+          const nextLine = lines[ni].trim();
+          rangeRe.lastIndex = 0;
+          const rmNext = rangeRe.exec(nextLine);
+          if (rmNext && rmNext[2]) {
+            const endDt = parseFlexibleEndDate(rmNext[2], utils);
+            if (endDt) {
+              pushEntry(endDt, line + ' ' + nextLine);
+              i = ni;
+              continue;
+            }
+          }
+          if (trailingRangeRe.test(nextLine)) {
+            const ni2 = nextNonEmptyIndex(ni);
+            if (ni2 > ni) {
+              const nextLine2 = lines[ni2].trim();
+              const lm2 = nextLine2.match(leadingDateRe);
+              if (lm2 && lm2[1]) {
+                const endDt = parseFlexibleEndDate(lm2[1], utils);
+                if (endDt) {
+                  pushEntry(endDt, line + ' ' + nextLine + ' ' + nextLine2);
+                  i = ni2;
+                  continue;
+                }
+              }
+            }
+          }
+          if (bareEndLabelRe.test(line)) {
+            const fmNext = nextLine.match(singleFullRe);
+            if (fmNext && fmNext.length) {
+              const endDt = parseFlexibleEndDate(fmNext[fmNext.length - 1], utils);
+              if (endDt) {
+                pushEntry(endDt, line + ' ' + nextLine);
+                i = ni;
+                continue;
+              }
+            }
+          }
+        }
+        continue;
+      }
 
       // Priority 1: Date range "START ~ END" -> take ONLY the END date!
       rangeRe.lastIndex = 0;
@@ -2500,11 +2576,73 @@
       }
       if (matchedOnLine) continue;
 
-      // Priority 3: Single full date on a project line (ignore lines without project hints if it's purely a header)
+      // Priority 3: Single full date on a project line (skip issuance/contract/deadline lines)
       const fullMatches = line.match(singleFullRe);
-      if (fullMatches && fullMatches.length && !/공고일|기준일|제출마감/.test(line)) {
-        const lastDt = utils.parseKoreanDate(fullMatches[fullMatches.length - 1]);
+      if (fullMatches && fullMatches.length && !/계약일|발급일|발행일|작성일|증명함|공고일|기준일|제출마감/.test(line)) {
+        const lastDt = parseFlexibleEndDate(fullMatches[fullMatches.length - 1], utils);
         if (lastDt) pushEntry(lastDt, line);
+      }
+    }
+
+    return entries;
+  }
+
+  function extractCertPageEndDates(docs, utils) {
+    const entries = [];
+    const seen = new Set();
+    const certTitleRe = /(?:용\s*역\s*(?:수\s*행|이\s*행|완\s*료)?\s*실\s*적\s*증\s*명\s*서|일\s*반\s*용\s*역\s*이\s*행\s*실\s*적\s*증\s*명\s*서|실\s*적\s*증\s*명\s*서|실\s*적\s*확\s*인\s*서)/;
+    const certBodyRe = /(?:계약기간|용역기간|이행기간|사업기간|수행기간|과업기간|준공일|완료일|이행완료|발급기관|위\s*사실을\s*증명|계약금액|용역명|신청인)/;
+    const certFooterRe = /(?:위\s*사실을\s*증명|증\s*명\s*서\s*발\s*급\s*기\s*관|발\s*급\s*기\s*관\s*[:：]|발\s*급\s*일\s*자?\s*[:：|])/;
+    const singleContractDateRe = /계약\s*일자?\s*[:：|]?\s*(?:20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*\.?\s*일?|['‘’]?\d{2}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}\s*\.?)(?!\s*(?:~|∼|〜|–|—|−|-|부터))/g;
+    const projTitleRe = /(?:용\s*역\s*명|사\s*업\s*명|건\s*명)\s*[:：|]\s*([^\n|]{2,60})/;
+
+    let totalPageCount = 0;
+    for (let di = 0; di < (docs || []).length; di += 1) {
+      const d = docs[di];
+      totalPageCount += (d.pages && d.pages.length) ? d.pages.length : 1;
+    }
+    const multiPageMode = totalPageCount > 1;
+
+    for (let di = 0; di < (docs || []).length; di += 1) {
+      const doc = docs[di];
+      const pageList = (doc.pages && doc.pages.length)
+        ? doc.pages.map(function (p, idx) { return { pageNum: p.pageNum || (idx + 1), text: p.text || '' }; })
+        : String(doc.text || '').split(/(?=\[\d+쪽[^\]]*\])/).filter(Boolean).map(function (chunk, idx) {
+            const pm = chunk.match(/^\[(\d+)쪽/);
+            return { pageNum: pm ? parseInt(pm[1], 10) : (idx + 1), text: chunk };
+          });
+
+      for (let pi = 0; pi < pageList.length; pi += 1) {
+        const pg = pageList[pi];
+        const rawText = String(pg.text || '');
+        if (!rawText) continue;
+        if (multiPageMode && isTocPage(rawText)) continue;
+        if (!certTitleRe.test(rawText) || !certBodyRe.test(rawText)) continue;
+
+        let certBody = rawText;
+        const fm = certFooterRe.exec(certBody);
+        if (fm && fm.index >= 40) {
+          certBody = certBody.slice(0, fm.index);
+        }
+        certBody = certBody.replace(singleContractDateRe, ' ');
+
+        const titleM = rawText.match(projTitleRe);
+        const projectTitle = titleM && titleM[1] ? titleM[1].trim().slice(0, 45) : '';
+
+        const found = extractPerformanceEndDates(certBody, utils);
+        for (let fi = 0; fi < found.length; fi += 1) {
+          const item = found[fi];
+          const key = `${item.dateObj.iso}|${pg.pageNum}|${projectTitle}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          entries.push({
+            dateObj: item.dateObj,
+            source: 'cert',
+            pageNum: pg.pageNum,
+            projectTitle,
+            linePreview: item.linePreview
+          });
+        }
       }
     }
 
@@ -2781,7 +2919,7 @@
           title: '공고명(사업명) 일치 여부',
           required: '필수',
           status: 'pass',
-          criterionSummary: `공고문 사업명: ${meta.projectName}`,
+          criterionSummary: meta.projectName,
           finding: `제출서류에 사업명 핵심 키워드(${hitTokens.join(', ')})가 일치하게 기재되어 있습니다.`,
           actionGuide: '조치 불필요',
           evidence: `일치 키워드 ${hitTokens.length}/${tokens.length}개`
@@ -2795,7 +2933,7 @@
           title: '공고명(사업명) 일치 여부',
           required: '필수',
           status: scannedInfo.hasScanned ? 'warn' : 'fail',
-          criterionSummary: `공고문 사업명: ${meta.projectName}`,
+          criterionSummary: meta.projectName,
           finding: `제출서류에서 기준 사업명 핵심어 중 ${tokens.length - hitTokens.length}개가 확인되지 않았습니다. 오타 또는 타 사업명 기재 여부를 점검하세요.`,
           actionGuide: `입찰참가신청서·위임장·서약서의 사업명을 "${meta.projectName}"(으)로 정확히 맞춰주세요.`,
           evidence: `누락 추정 키워드: ${tokens.filter(function (t) { return hitTokens.indexOf(t) < 0; }).join(', ')}`
@@ -3107,57 +3245,109 @@
 
         const cutoffDate = subtractYears(baseDate, recentYears);
         const bodyNoToc = stripTocBlock(fullText);
-        const perfIdx = bodyNoToc.search(/(?:최근\s*\d+\s*개?\s*년\s*간\s*관\s*련\s*사\s*업\s*실\s*적|관\s*련\s*사\s*업\s*실\s*적|주요\s*사업\s*실적|유사\s*용역\s*수행\s*실적|수행\s*실적\s*총괄|사업\s*실적\s*현황|수행\s*실적)/);
+
+        // 2-tier lookup for performance summary table (avoid earlier TOC/intro mentions before actual table)
+        const tier1Re = /(?:최근\s*\d+\s*개?\s*년\s*간\s*관\s*련\s*사\s*업\s*실\s*적|관\s*련\s*사\s*업\s*실\s*적|주\s*요\s*사\s*업\s*실\s*적|사\s*업\s*실\s*적\s*현\s*황|수\s*행\s*실\s*적\s*총\s*괄)/g;
+        const tableHintRe = /(?:사업기간|계약금액|발주처|용역기간|완료|\d{2}\.\d{1,2}\.)/;
+        let perfIdx = -1;
+        let t1m;
+        let firstTier1 = -1;
+        while ((t1m = tier1Re.exec(bodyNoToc)) !== null) {
+          if (firstTier1 < 0) firstTier1 = t1m.index;
+          if (tableHintRe.test(bodyNoToc.slice(t1m.index, t1m.index + 1000))) {
+            perfIdx = t1m.index;
+            break;
+          }
+        }
+        if (perfIdx < 0 && firstTier1 >= 0) perfIdx = firstTier1;
         if (perfIdx < 0) {
-          status = scannedInfo.hasScanned ? 'warn' : 'fail';
-          finding = '정량제안서에서 사업실적 표를 찾지 못해 실적 인정기간을 검증할 수 없습니다.';
-          actionGuide = `${baseLabel}(${baseDate.iso})로부터 종료일 기준 ${recentYears}년 이내(${cutoffDate.iso} 이후 종료) 유사용역 수행실적표를 추가하세요.`;
-        } else {
-          let perfSlice = bodyNoToc.slice(perfIdx, perfIdx + 4000);
+          perfIdx = bodyNoToc.search(/(?:유사\s*용역\s*수행\s*실적|수행\s*실적)/);
+        }
+
+        let perfSlice = '';
+        let tableEndEntries = [];
+        if (perfIdx >= 0) {
+          perfSlice = bodyNoToc.slice(perfIdx, perfIdx + 4000);
           const perfStopM = perfSlice.slice(30).match(/\n\s*(?:\[\d+쪽[^\n]*\n)?[^\n]{0,30}(?:핵\s*심\s*투\s*입\s*인\s*력|조\s*직\s*및\s*인\s*원|참\s*여\s*인\s*력\s*이\s*력|자\s*기\s*평\s*가\s*서)/);
           if (perfStopM) perfSlice = perfSlice.slice(0, 30 + perfStopM.index);
-          const endEntries = extractPerformanceEndDates(perfSlice, utils);
+          tableEndEntries = extractPerformanceEndDates(perfSlice, utils).map(function (e) {
+            return { dateObj: e.dateObj, source: 'table', linePreview: e.linePreview };
+          });
+        }
 
-          if (endEntries.length > 0) {
-            const expired = endEntries.filter(function (e) { return e.dateObj.timestamp < cutoffDate.timestamp; });
-            const valid = endEntries.filter(function (e) { return e.dateObj.timestamp >= cutoffDate.timestamp; });
+        const certEndEntries = extractCertPageEndDates(docs, utils);
+        const endEntries = [];
+        const mergedSeen = new Set();
+        const rawMerged = certEndEntries.concat(tableEndEntries);
+        for (let mi = 0; mi < rawMerged.length; mi += 1) {
+          const e = rawMerged[mi];
+          const key = `${e.dateObj.iso}|${e.source}`;
+          if (mergedSeen.has(key)) continue;
+          mergedSeen.add(key);
+          endEntries.push(e);
+        }
 
-            if (expired.length > 0) {
-              status = 'fail';
-              const expList = expired.map(function (e) { return e.dateObj.iso; }).join(', ');
-              finding = `${baseLabel}(${baseDate.iso})로부터 종료일 기준 ${recentYears}년 이내(${cutoffDate.iso} 이후 종료) 실적만 인정되나, 종료일이 기준일 이전인 실적(${expList})이 감지되었습니다.`;
-              actionGuide = `해당 종료일(${expList})의 실적이 제외 대상인지 확인하고, 삭제하거나 ${cutoffDate.iso} 이후 종료된 실적으로 교체하세요.`;
-              evidence = `종료일 감지: ${endEntries.map(function (e) { return e.dateObj.iso; }).join(', ')} / 기준: ${cutoffDate.iso} 이후`;
-            } else {
-              status = 'pass';
-              finding = `실적 영역에서 감지된 모든 실적 종료일(${valid.map(function (e) { return e.dateObj.iso; }).join(', ')})이 ${baseLabel}(${baseDate.iso}) 기준 ${recentYears}년 이내(${cutoffDate.iso} 이후 종료) 조건을 충족합니다.`;
-              evidence = `종료일 감지: ${valid.map(function (e) { return e.dateObj.iso; }).join(', ')} / 기준: ${cutoffDate.iso} 이후`;
+        if (perfIdx < 0 && certEndEntries.length === 0) {
+          status = scannedInfo.hasScanned ? 'warn' : 'fail';
+          finding = '정량제안서에서 사업실적 표 및 실적증명서를 찾지 못해 실적 인정기간을 검증할 수 없습니다.';
+          actionGuide = `${baseLabel}(${baseDate.iso})로부터 종료일 기준 ${recentYears}년 이내(${cutoffDate.iso} 이후 종료) 유사용역 수행실적표를 추가하세요.`;
+        } else if (endEntries.length > 0) {
+          const expired = endEntries.filter(function (e) { return e.dateObj.timestamp < cutoffDate.timestamp; });
+          const valid = endEntries.filter(function (e) { return e.dateObj.timestamp >= cutoffDate.timestamp; });
+          const certCount = endEntries.filter(function (e) { return e.source === 'cert'; }).length;
+          const tableCount = endEntries.filter(function (e) { return e.source === 'table'; }).length;
+          const srcParts = [];
+          if (certCount > 0) srcParts.push(`실적증명서 ${certCount}건`);
+          if (tableCount > 0) srcParts.push(`실적표 ${tableCount}건`);
+          const srcSummary = srcParts.join(', ');
+
+          const uniqIso = function (arr) {
+            const s = new Set();
+            const out = [];
+            for (let ui = 0; ui < arr.length; ui += 1) {
+              const iso = arr[ui].dateObj.iso;
+              if (!s.has(iso)) { s.add(iso); out.push(iso); }
             }
+            return out;
+          };
+          const allDatesStr = uniqIso(endEntries).join(', ');
+          const validDatesStr = uniqIso(valid).join(', ');
+          const expDatesStr = uniqIso(expired).join(', ');
+
+          if (expired.length > 0) {
+            status = 'fail';
+            finding = `${baseLabel}(${baseDate.iso})로부터 종료일 기준 ${recentYears}년 이내(${cutoffDate.iso} 이후 종료) 실적만 인정되나, 종료일이 기준일 이전인 실적(${expDatesStr})이 감지되었습니다. (${srcSummary})`;
+            actionGuide = `해당 종료일(${expDatesStr})의 실적이 제외 대상인지 확인하고, 삭제하거나 ${cutoffDate.iso} 이후 종료된 실적으로 교체하세요.`;
+            evidence = `종료일 감지(${srcSummary}): ${allDatesStr} / 기준: ${cutoffDate.iso} 이후`;
           } else {
-            // Fallback: year-only scan when month/day dates are absent
-            const years = [];
-            const outYears = [];
-            const seenY = new Set();
-            const yearRe = /\b(20[12]\d)\s*(?:년|[.\-\/])/g;
-            let ym;
-            while ((ym = yearRe.exec(perfSlice)) !== null) {
-              const y = parseInt(ym[1], 10);
-              if (!seenY.has(y)) {
-                seenY.add(y);
-                years.push(y);
-                if (y < cutoffDate.year) outYears.push(y);
-              }
+            status = 'pass';
+            finding = `감지된 모든 실적 종료일(${validDatesStr})이 ${baseLabel}(${baseDate.iso}) 기준 ${recentYears}년 이내(${cutoffDate.iso} 이후 종료) 조건을 충족합니다. (${srcSummary})`;
+            evidence = `종료일 감지(${srcSummary}): ${validDatesStr} / 기준: ${cutoffDate.iso} 이후`;
+          }
+        } else {
+          // Fallback: year-only scan when month/day dates are absent
+          const years = [];
+          const outYears = [];
+          const seenY = new Set();
+          const yearRe = /\b(20[12]\d)\s*(?:년|[.\-\/])/g;
+          let ym;
+          while ((ym = yearRe.exec(perfSlice)) !== null) {
+            const y = parseInt(ym[1], 10);
+            if (!seenY.has(y)) {
+              seenY.add(y);
+              years.push(y);
+              if (y < cutoffDate.year) outYears.push(y);
             }
-            if (outYears.length > 0) {
-              status = 'warn';
-              finding = `정확한 월·일 종료일을 판독하지 못했으나, ${baseLabel}(${baseDate.iso}) 기준 ${recentYears}년(${cutoffDate.iso} 이후 종료) 이전 연도(${outYears.sort().join(', ')}년)가 포함되어 있습니다.`;
-              actionGuide = `각 실적의 정확한 종료일(완료일)이 ${cutoffDate.iso} 이후인지 육안으로 확인하세요.`;
-              evidence = `감지 연도: ${years.sort().join(', ')}년`;
-            } else {
-              status = 'warn';
-              finding = `실적 영역은 확인되었으나 각 실적의 종료일(완료일)을 자동 판독하지 못했습니다. ${baseLabel}(${baseDate.iso}) 기준 ${recentYears}년 이내(${cutoffDate.iso} 이후) 여부를 확인하세요.`;
-              actionGuide = `각 실적의 준공/완료일이 ${cutoffDate.iso} 이후인지 실적증명서와 대조 확인하세요.`;
-            }
+          }
+          if (outYears.length > 0) {
+            status = 'warn';
+            finding = `정확한 월·일 종료일을 판독하지 못했으나, ${baseLabel}(${baseDate.iso}) 기준 ${recentYears}년(${cutoffDate.iso} 이후 종료) 이전 연도(${outYears.sort().join(', ')}년)가 포함되어 있습니다.`;
+            actionGuide = `각 실적의 정확한 종료일(완료일)이 ${cutoffDate.iso} 이후인지 육안으로 확인하세요.`;
+            evidence = `감지 연도: ${years.sort().join(', ')}년`;
+          } else {
+            status = 'warn';
+            finding = `실적 영역은 확인되었으나 각 실적의 종료일(완료일)을 자동 판독하지 못했습니다. ${baseLabel}(${baseDate.iso}) 기준 ${recentYears}년 이내(${cutoffDate.iso} 이후) 여부를 확인하세요.`;
+            actionGuide = `각 실적의 준공/완료일이 ${cutoffDate.iso} 이후인지 실적증명서와 대조 확인하세요.`;
           }
         }
       } else if (item.checkType === 'credit_rating') {
