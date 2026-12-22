@@ -13,6 +13,261 @@
     return global.BidReview.CriteriaExtractor;
   }
 
+  function stripTocBlock(text) {
+    if (!text) return '';
+    const lines = text.split('\n');
+    const out = [];
+    let inToc = false;
+    let tocLineCount = 0;
+    let tocCharCount = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!inToc && /^(?:\[\d+쪽\]\s*)?(?:\d+[.\)]?\s*)?목\s*차\s*$/.test(trimmed)) {
+        inToc = true;
+        tocLineCount = 0;
+        tocCharCount = 0;
+        continue;
+      }
+      if (inToc) {
+        if (!trimmed && tocLineCount > 0) {
+          inToc = false;
+          continue;
+        }
+        // If we hit a real heading/form marker, TOC ended
+        if (/^\[?\s*별지\s*제?\s*\d+\s*호/.test(trimmed) || /^표\s*지\s*$/.test(trimmed)) {
+          inToc = false;
+          out.push(line);
+          continue;
+        }
+        tocLineCount += 1;
+        tocCharCount += trimmed.length;
+        if (tocLineCount >= 22 || tocCharCount >= 750 || trimmed.length > 75) {
+          inToc = false;
+          if (trimmed.length > 75) out.push(line);
+        }
+        continue;
+      }
+      out.push(line);
+    }
+    return out.join('\n');
+  }
+
+  const NAME_STOPWORDS = new Set([
+    '성명', '이름', '직책', '직위', '등급', '경력', '학력', '소속', '부서', '비고', '참여', '투입',
+    '인력', '총괄', '목차', '표지', '일반', '현황', '연혁', '실적', '경영', '신용', '기타', '서식',
+    '별지', '사업', '용역', '과업', '계약', '기관', '회사', '업체', '대표', '이사', '부장', '차장',
+    '과장', '대리', '사원', '팀장', '실장', '본부', '책임', '선임', '수석', '특급', '고급', '중급',
+    '초급', '기술', '개발', '분석', '설계', '운영', '관리', '지원', '검토', '확인', '증명', '첨부',
+    '재직', '가입', '자격', '졸업', '정보', '포털', '구축', '고도', '스마트', '공공', '행정', '대한',
+    '솔루션', '한국', '미정', '해당', '없음', '공란', '작성', '요망', '기간', '금액', '비율', '단위',
+    '합계', '평균', '항목', '내용', '구분', '번호', '일자', '완료', '종료', '시작', '발급', '유효',
+    '제안', '정량', '정성', '평가', '기준', '점수', '배점', '가점', '서류', '사본', '원본', '인감',
+    '법인', '개인', '위임', '신분', '청렴', '보안', '서약', '확약', '동의', '신청', '등록', '신고'
+  ]);
+
+  function isLikelyKoreanName(cand) {
+    if (!cand || !/^[가-힣]{2,4}$/.test(cand)) return false;
+    if (NAME_STOPWORDS.has(cand)) return false;
+    if (/(?:서|표|증|부|원|청|시|군|구|도|팀|과|실|처|부서|기술|업무|역할|기관|회사|용역|사업|등급|경력|자격|보험|증명|현황|이력|목록|내역|계획|합계)$/.test(cand)) return false;
+    return true;
+  }
+
+  function analyzePersonnelSection(docs, requiredEvidenceTypes) {
+    const bodyTexts = (docs || []).map(function (d) {
+      return { doc: d, body: stripTocBlock(d.text || '') };
+    });
+    const combinedBody = bodyTexts.map(function (x) { return x.body; }).join('\n\n');
+
+    // Focus area for participant table / resumes
+    const pIdx = combinedBody.search(/(?:참여인력|투입인력|인력\s*총괄|개인별\s*이력|이력사항)/);
+    const pSlice = pIdx >= 0 ? combinedBody.slice(pIdx, pIdx + 4500) : combinedBody;
+
+    // 1. Extract participant names
+    const peopleMap = new Map();
+    function addPerson(name, roleHint) {
+      if (!isLikelyKoreanName(name)) return;
+      if (!peopleMap.has(name)) {
+        peopleMap.set(name, { name, roleHint: roleHint || '' });
+      } else if (roleHint && !peopleMap.get(name).roleHint) {
+        peopleMap.get(name).roleHint = roleHint;
+      }
+    }
+
+    const nameLabelRe = /(?:성\s*명|이\s*름)\s*[:：\|]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|팀장)/g;
+    let m;
+    while ((m = nameLabelRe.exec(pSlice)) !== null) {
+      addPerson(m[1], '');
+    }
+    const roleNameRe = /(?:PM|사업책임자|PL|개발팀장|분석팀장|설계팀장|팀장|수석|책임|선임|주임|연구원|부장|차장|과장|대리)\s*(?:\([^)]{0,10}\))?\s*[:：\|]?\s*([가-힣]{2,4})(?=\s|$|[,/\|(]|부장|차장|과장|대리|사원|이사|특급|고급|중급|초급)/g;
+    while ((m = roleNameRe.exec(pSlice)) !== null) {
+      const prefix = m[0].split(/[:：\|\s]/)[0];
+      addPerson(m[1], prefix);
+    }
+    const nameTitleRe = /(?:^|\n|\|)\s*(?:\d+[.\)]?\s*)?([가-힣]{2,4})\s+(?:부장|차장|과장|대리|이사|대표이사|팀장|실장|특급기술자|고급기술자|중급기술자|초급기술자|특급|고급|중급|초급)/g;
+    while ((m = nameTitleRe.exec(pSlice)) !== null) {
+      addPerson(m[1], '');
+    }
+    const people = Array.from(peopleMap.values()).slice(0, 15);
+
+    // 2. Content completeness checks
+    const placeholderMatches = [];
+    const phRe = /(작성\s*요망|기재\s*요망|미\s*정|TBD|OOO|○○○|00년|공\s*란|\(기재\)|\(입력\))/gi;
+    while ((m = phRe.exec(pSlice)) !== null) {
+      const val = m[1].replace(/\s+/g, '');
+      if (placeholderMatches.indexOf(val) < 0) placeholderMatches.push(val);
+    }
+
+    const contentChecks = [
+      { key: 'summaryTable', label: '총괄표', ok: /(?:참여인력\s*총괄|인력\s*총괄표|투입인력\s*현황|참여인력\s*현황|총괄표)/.test(combinedBody) },
+      { key: 'resume', label: '이력사항', ok: /(?:이력사항|개인별\s*이력|참여인력\s*이력|경력사항)/.test(combinedBody) },
+      { key: 'pmRole', label: 'PM/담당역할', ok: /(?:PM|사업책임자|프로젝트\s*매니저|담당업무|수행역할|투입분야)/.test(pSlice) },
+      { key: 'gradeExp', label: '기술등급/경력', ok: /(?:특급|고급|중급|초급)/.test(pSlice) || /경력\s*[:：]?\s*\d{1,2}\s*년/.test(pSlice) },
+      { key: 'allocation', label: '참여율/투입기간', ok: /(?:참여율|투입률|\d{1,3}\s*%|투입\s*기간|\d{1,2}\s*개월|\d+(?:\.\d+)?\s*M\/?M)/i.test(pSlice) }
+    ];
+
+    // 3. Evidence attachment checks (TOC stripped!)
+    const evTypes = (requiredEvidenceTypes && requiredEvidenceTypes.length)
+      ? requiredEvidenceTypes
+      : [
+          { key: 'employment', label: '재직증명서', kw: ['재직증명서'], required: true },
+          { key: 'insurance', label: '4대보험가입증명서', kw: ['4대보험', '4대사회보험', '건강보험자격득실', '국민연금', '가입내역서', '가입증명서', '사업장가입자명부'], required: true },
+          { key: 'career', label: '경력증명서', kw: ['경력증명서', '소프트웨어기술자 경력', 'SW기술자 경력'], required: true },
+          { key: 'license', label: '자격증 사본', kw: ['자격증', '기술사', '정보처리기사', '감리사'], required: true },
+          { key: 'education', label: '학력증명서', kw: ['학력증명서', '졸업증명서'], required: false }
+        ];
+
+    const evidenceSummary = evTypes.map(function (ev) {
+      const matchedFiles = [];
+      let occurrenceCount = 0;
+      const isCollective = ev.key === 'insurance';
+
+      for (let i = 0; i < bodyTexts.length; i += 1) {
+        const { doc, body } = bodyTexts[i];
+        const fname = (doc.fileName || '').toLowerCase();
+        const fileHit = ev.kw.some(function (k) {
+          const kn = k.toLowerCase().replace(/\s+/g, '');
+          return kn.length >= 2 && fname.replace(/\s+/g, '').indexOf(kn) >= 0;
+        });
+
+        // Count actual body occurrences (excluding simple TOC lines)
+        let localHits = 0;
+        const lowerBody = body.toLowerCase();
+        const seenPositions = [];
+        for (let k = 0; k < ev.kw.length; k += 1) {
+          const term = ev.kw[k].toLowerCase();
+          let pos = lowerBody.indexOf(term);
+          while (pos >= 0) {
+            // Deduplicate hits within 120 chars of each other (same doc/header)
+            if (!seenPositions.some(function (p) { return Math.abs(p - pos) < 120; })) {
+              seenPositions.push(pos);
+              localHits += 1;
+            }
+            pos = lowerBody.indexOf(term, pos + term.length);
+          }
+        }
+
+        if (fileHit || localHits > 0) {
+          matchedFiles.push(doc.fileName);
+          occurrenceCount += Math.max(fileHit ? 1 : 0, localHits);
+        }
+      }
+
+      const attached = occurrenceCount > 0;
+      let status = attached ? 'ok' : (ev.required ? 'missing' : 'optional');
+      if (attached && !isCollective && people.length >= 2 && occurrenceCount < people.length) {
+        // Check if per-person check below confirms partial coverage
+        status = 'partial';
+      }
+
+      return {
+        key: ev.key,
+        label: ev.label,
+        kw: ev.kw,
+        required: !!ev.required,
+        attached,
+        isCollective,
+        occurrenceCount,
+        matchedFiles,
+        status
+      };
+    });
+
+    // 4. Per-person proximity evidence matrix
+    const perPersonMatrix = people.map(function (person) {
+      const evidences = {};
+      evidenceSummary.forEach(function (ev) {
+        // First check if a dedicated file name contains BOTH the person's name and the evidence keyword
+        let hasForPerson = bodyTexts.some(function (bt) {
+          const fn = (bt.doc.fileName || '');
+          if (fn.indexOf(person.name) < 0) return false;
+          return ev.kw.some(function (k) { return fn.replace(/\s+/g, '').indexOf(k.replace(/\s+/g, '')) >= 0; });
+        });
+
+        if (!hasForPerson) {
+          // Check body proximity: person's name within 350 chars of evidence keyword
+          for (let bi = 0; bi < bodyTexts.length && !hasForPerson; bi += 1) {
+            const txt = bodyTexts[bi].body;
+            let nPos = txt.indexOf(person.name);
+            while (nPos >= 0 && !hasForPerson) {
+              const nearStart = Math.max(0, nPos - 180);
+              const nearEnd = Math.min(txt.length, nPos + 350);
+              const nearSlice = txt.slice(nearStart, nearEnd);
+              // Stop proximity check if another participant appears closer between name and keyword
+              if (ev.kw.some(function (k) { return nearSlice.indexOf(k) >= 0; })) {
+                // Make sure no other person's certificate heading sits right next to the keyword
+                const kwHit = ev.kw.find(function (k) { return nearSlice.indexOf(k) >= 0; });
+                const kwLocalIdx = nearSlice.indexOf(kwHit);
+                const myLocalIdx = nPos - nearStart;
+                const between = myLocalIdx <= kwLocalIdx
+                  ? nearSlice.slice(myLocalIdx + person.name.length, kwLocalIdx)
+                  : nearSlice.slice(kwLocalIdx + kwHit.length, myLocalIdx);
+                const otherPersonBetween = people.some(function (op) {
+                  return op.name !== person.name && between.indexOf(op.name) >= 0;
+                });
+                if (!otherPersonBetween) hasForPerson = true;
+              }
+              nPos = txt.indexOf(person.name, nPos + person.name.length);
+            }
+          }
+        }
+        // Collective 4대보험 명부 covers all listed staff if attached
+        if (!hasForPerson && ev.isCollective && ev.attached) {
+          hasForPerson = true;
+        }
+        evidences[ev.key] = hasForPerson;
+      });
+      return {
+        name: person.name,
+        roleHint: person.roleHint,
+        evidences
+      };
+    });
+
+    // Refine partial status using perPersonMatrix coverage when people are detected
+    if (people.length >= 2) {
+      evidenceSummary.forEach(function (ev) {
+        if (!ev.attached || ev.isCollective) return;
+        const coveredCount = perPersonMatrix.filter(function (pm) { return pm.evidences[ev.key]; }).length;
+        ev.coveredCount = coveredCount;
+        ev.peopleCount = people.length;
+        if (coveredCount === people.length) {
+          ev.status = 'ok';
+        } else if (ev.occurrenceCount < people.length || (coveredCount > 0 && coveredCount < people.length)) {
+          ev.status = 'partial';
+        }
+      });
+    }
+
+    return {
+      people,
+      contentChecks,
+      blankPlaceholders: placeholderMatches,
+      evidenceSummary,
+      perPersonMatrix
+    };
+  }
+
   function subtractYears(dateObj, years) {
     const targetYear = dateObj.year - years;
     const targetMonth = dateObj.month;
@@ -715,6 +970,62 @@
           }
           evidence = match.evidence;
         }
+      } else if (item.checkType === 'personnel_audit') {
+        const audit = analyzePersonnelSection(docs, params.requiredEvidences);
+        const missingContent = audit.contentChecks.filter(function (c) { return !c.ok; }).map(function (c) { return c.label; });
+        const missingEv = audit.evidenceSummary.filter(function (e) { return e.required && !e.attached; }).map(function (e) { return e.label; });
+        const partialEv = audit.evidenceSummary.filter(function (e) { return e.required && e.status === 'partial'; }).map(function (e) { return `${e.label}(${e.occurrenceCount}건/${audit.people.length}명)`; });
+        const hasPlaceholders = audit.blankPlaceholders.length > 0;
+
+        const parts = [];
+        parts.push(audit.people.length
+          ? `감지 인원 ${audit.people.length}명(${audit.people.map(function (p) { return p.name; }).join(', ')})`
+          : '감지 인원명 없음(표 스캔 또는 자유형식 확인 필요)');
+        if (missingContent.length) parts.push(`내용 미확인: ${missingContent.join(', ')}`);
+        if (hasPlaceholders) parts.push(`미기재 표기 감지: ${audit.blankPlaceholders.join(', ')}`);
+        if (missingEv.length) parts.push(`필수 증빙 미첨부: ${missingEv.join(', ')}`);
+        if (partialEv.length) parts.push(`증빙 수량 부족 의심: ${partialEv.join(', ')}`);
+
+        if (missingEv.length > 0 && !scannedInfo.hasScanned) {
+          status = 'fail';
+          finding = parts.join(' · ');
+          actionGuide = `누락된 증빙(${missingEv.join(', ')})을 실제 본문/별첨으로 첨부하세요. (목차 기재만으로는 인정되지 않습니다)`;
+        } else if (missingEv.length > 0 && scannedInfo.hasScanned) {
+          status = 'warn';
+          finding = parts.join(' · ') + ' (스캔 PDF 포함)';
+          actionGuide = `스캔 페이지에 [${missingEv.join(', ')}]가 포함되어 있는지 OCR 실행 또는 스캔 뷰어로 확인하세요.`;
+        } else if (partialEv.length > 0 || missingContent.length > 0 || hasPlaceholders || audit.people.length === 0) {
+          status = 'warn';
+          finding = parts.join(' · ');
+          const acts = [];
+          if (hasPlaceholders) acts.push(`공란/미정 표기(${audit.blankPlaceholders.join(', ')})를 실제 값으로 채우세요`);
+          if (partialEv.length) acts.push(`인원 수 대비 부족한 증빙(${partialEv.join(', ')}) 누락 인원을 확인하세요`);
+          if (missingContent.length) acts.push(`내용 누락 항목(${missingContent.join(', ')})을 보완하세요`);
+          if (!audit.people.length) acts.push('총괄표에 성명·직책·등급이 텍스트로 기재되었는지 확인하세요');
+          actionGuide = acts.join(' · ');
+        } else {
+          status = 'pass';
+          finding = `${parts.join(' · ')} — 주요 내용 및 요구 증빙이 모두 확인되었습니다.`;
+          actionGuide = '인원별 증빙 서류의 성명·발급일·직인 일치 여부를 최종 육안 확인하세요.';
+        }
+
+        evidence = `내용 ${audit.contentChecks.filter(function (c) { return c.ok; }).length}/${audit.contentChecks.length} 충족 · 증빙 ${audit.evidenceSummary.filter(function (e) { return e.attached; }).length}/${audit.evidenceSummary.length}종 감지`;
+        // Attach structured details for UI matrix rendering
+        results.push({
+          id: `quant_${item.id}`,
+          docScope: 'quant',
+          group: cat,
+          groupLabel: catLabels[cat] || '기타',
+          title: item.title,
+          required: item.requiredLevel || '필수',
+          status,
+          criterionSummary: item.requirement,
+          finding,
+          actionGuide,
+          evidence,
+          details: { personnelAudit: audit, hasScanned: scannedInfo.hasScanned }
+        });
+        continue;
       } else if (item.checkType === 'personnel_grade') {
         const gradeFound = [];
         ['PM', '사업책임자', '특급', '고급', '중급', '초급'].forEach(function (g) {
@@ -735,7 +1046,11 @@
         actionGuide = item.requirement;
         evidence = item.evidence || '';
       } else {
-        const match = matchAcrossDocs(docs, params.keywords || [item.title], []);
+        // Strip TOC block for personnel evidence docs so TOC-only mentions do not falsely pass
+        const effectiveDocs = (cat === 'personnel' && /재직|4대보험|경력증명서|자격증|학력/.test(item.title))
+          ? docs.map(function (d) { return Object.assign({}, d, { text: stripTocBlock(d.text || '') }); })
+          : docs;
+        const match = matchAcrossDocs(effectiveDocs, params.keywords || [item.title], []);
         if (match.found) {
           status = 'pass';
           finding = `정량제안서에서 "${item.title}" 관련 내용이 확인되었습니다.`;

@@ -338,7 +338,7 @@
       </div>
       <div class="meta-cell">
         <div class="meta-cell-label">사업기간</div>
-        <input type="text" class="meta-input" data-rfp-meta-key="duration" value="${escapeHtml(m.duration || '')}" placeholder="직접 입력 가능">
+        <input type="text" class="meta-input" data-rfp-meta-key="duration" value="${escapeHtml(m.duration || (state.noticeCriteria && state.noticeCriteria.metadata && state.noticeCriteria.metadata.duration) || '')}" placeholder="직접 입력 가능">
       </div>
       <div class="meta-cell">
         <div class="meta-cell-label">정량평가 총점</div>
@@ -580,6 +580,62 @@
     }
   }
 
+  function renderPersonnelAuditBox(details) {
+    if (!details || !details.personnelAudit) return '';
+    const audit = details.personnelAudit;
+    const hasScanned = !!details.hasScanned;
+
+    const contentChips = (audit.contentChecks || []).map(function (c) {
+      return `<span class="audit-chip ${c.ok ? 'is-ok' : 'is-warn'}">${c.ok ? '✓' : '⚠'} ${escapeHtml(c.label)}</span>`;
+    }).join('');
+    const placeholderChip = (audit.blankPlaceholders && audit.blankPlaceholders.length)
+      ? `<span class="audit-chip is-miss">✕ 미기재 표기: ${escapeHtml(audit.blankPlaceholders.join(', '))}</span>`
+      : '';
+
+    const evChips = (audit.evidenceSummary || []).map(function (ev) {
+      let cls = 'is-opt';
+      let icon = '·';
+      let note = '선택/미감지';
+      if (ev.status === 'ok') {
+        cls = 'is-ok'; icon = '✓'; note = `첨부됨(${ev.occurrenceCount}건)`;
+      } else if (ev.status === 'partial') {
+        cls = 'is-warn'; icon = '⚠'; note = `부분(${ev.occurrenceCount}건/${audit.people.length}명)`;
+      } else if (ev.status === 'missing') {
+        cls = hasScanned ? 'is-warn' : 'is-miss';
+        icon = hasScanned ? '⚠' : '✕';
+        note = hasScanned ? '스캔 확인필요' : '미첨부';
+      }
+      return `<span class="audit-chip ${cls}">${icon} ${escapeHtml(ev.label)}: ${note}</span>`;
+    }).join('');
+
+    let matrixHtml = '';
+    if (audit.perPersonMatrix && audit.perPersonMatrix.length) {
+      const cols = (audit.evidenceSummary || []).filter(function (ev) { return ev.required || ev.attached; });
+      if (cols.length) {
+        const thead = '<th>성명</th>' + cols.map(function (c) { return `<th>${escapeHtml(c.label)}</th>`; }).join('');
+        const tbody = audit.perPersonMatrix.map(function (pm) {
+          const roleText = pm.roleHint ? ` <span class="muted-note">(${escapeHtml(pm.roleHint)})</span>` : '';
+          const cells = cols.map(function (c) {
+            const ok = pm.evidences && pm.evidences[c.key];
+            return `<td>${ok ? '<span style="color:#0f766e;font-weight:700">✓</span>' : '<span style="color:#b91c1c">미확인</span>'}</td>`;
+          }).join('');
+          return `<tr><td>${escapeHtml(pm.name)}${roleText}</td>${cells}</tr>`;
+        }).join('');
+        matrixHtml = `<div class="audit-section-label">감지 인원별 증빙 확인 (근접 문맥·파일명 기준)</div><table class="audit-mini-table"><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>`;
+      }
+    }
+
+    return `
+      <div class="audit-box">
+        <div class="audit-section-label">내용 입력 현황</div>
+        <div class="audit-chips">${contentChips}${placeholderChip}</div>
+        <div class="audit-section-label">증빙 서류 첨부 현황 (목차 제외 실제 본문·파일 기준)</div>
+        <div class="audit-chips">${evChips}</div>
+        ${matrixHtml}
+      </div>
+    `;
+  }
+
   function renderResultsTable(scope, rows, container, statusFilter, groupFilter) {
     if (!container) return;
     if (!rows.length) {
@@ -626,6 +682,7 @@
           <td>${badge}</td>
           <td>
             <div>${escapeHtml(r.finding)}</div>
+            ${renderPersonnelAuditBox(r.details)}
             <div class="muted-note" style="margin-top:3px"><strong>기준:</strong> ${escapeHtml(r.criterionSummary)}</div>
             ${r.actionGuide && r.status !== 'pass' ? `<div style="margin-top:3px;color:#1e40af;font-weight:600">→ ${escapeHtml(r.actionGuide)}</div>` : ''}
             ${r.evidence ? `<div class="crit-evidence">근거: ${escapeHtml(r.evidence)}</div>` : ''}

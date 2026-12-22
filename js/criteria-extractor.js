@@ -371,6 +371,85 @@
 
   const NEXT_LINE_IS_LABEL_RE = /^\s*(?:\d+[.\)]|[가-하]\.|[①-⑮]|[■□●○▪▫◆◇▶▷\-·*]|\|)?\s*(?:공\s*고\s*번\s*호|공\s*고\s*명|사\s*업\s*명|용\s*역\s*명|과\s*업\s*명|건\s*명|수\s*요\s*기\s*관|발\s*주\s*기\s*관|공\s*고\s*기\s*관|주\s*관\s*기\s*관|발\s*주\s*처|수\s*요\s*처|공\s*고\s*일|제\s*출\s*마\s*감|입\s*찰\s*마\s*감|마\s*감\s*일\s*시|제\s*출\s*기\s*한|접\s*수\s*기\s*한|사\s*업\s*예\s*산|추\s*정\s*가\s*격|기\s*초\s*금\s*액|계\s*약\s*방\s*법|낙\s*찰\s*자\s*결\s*정|입\s*찰\s*방\s*식|공\s*동\s*수\s*급)\b/;
 
+  const LEGAL_ACT_RE = /(?:에\s*관한\s*법률|시행령|시행규칙|계약예규|법률\s*제\s*\d+|대통령령|행정안전부\s*예규|기획재정부\s*예규|고시\s*제|훈령\s*제)/;
+  const BAD_PROJECT_START_RE = /^(?:은|는|이|가|을|를|의|에|과|와|및|등|또는|확인|기재|참조|참고|별도|아래|상동|해당|본\s*입찰|다음|각\s*호|관련|제출|작성|유의|※)/;
+  const BAD_PROJECT_END_RE = /(?:한다|합니다|바랍니다|하여야|요함|제출함|기재함|확인함|않는다|없다|있다|됨|임)\.?$/;
+
+  function isValidProjectName(val) {
+    if (!val) return false;
+    const s = normalizeSpace(val);
+    if (s.length < 4 || s.length > 95) return false;
+    if (LEGAL_ACT_RE.test(s)) return false;
+    if (BAD_PROJECT_START_RE.test(s)) return false;
+    if (BAD_PROJECT_END_RE.test(s)) return false;
+    if (/^(?:입찰공고|제안요청서|공고문|해당없음|미정|상동|용역입찰공고)$/.test(s.replace(/\s+/g, ''))) return false;
+    // Reject comma-separated label lists like "사업명, 사업기간 등을 기재"
+    if (/등을\s*(?:기재|작성|제출|명시|확인)/.test(s)) return false;
+    if (/^(?:사업명|공고명|용역명|사업기간|수요기관)\s*[,·]/.test(s)) return false;
+    return true;
+  }
+
+  function extractDeadlineEndFromValue(raw) {
+    if (!raw) return '';
+    let s = normalizeSpace(raw);
+    const leftYearMatch = s.match(/(20\d{2})\s*[.\-\/년]/);
+    // If value is a period/range like "2026. 12. 15.(화) 10:00 ~ 2026. 12. 24.(목) 14:00까지", take ONLY the closing side
+    const rangeSplit = s.split(/\s*(?:~|∼|–|부터|\s-\s)\s*/);
+    if (rangeSplit.length >= 2) {
+      const right = rangeSplit[rangeSplit.length - 1].trim();
+      if (/20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}/.test(right)) {
+        s = right;
+      } else if (/^\d{1,2}\s*[.\-\/월]\s*\d{1,2}/.test(right) && leftYearMatch) {
+        s = leftYearMatch[1] + '. ' + right;
+      }
+    }
+    // Strip trailing prose like "까지", "한함", "이전", "(기한 엄수)"
+    s = s.replace(/\s*(?:까지|이내|이전|한함|마감)\s*(?:\([^)]{0,20}\))?\s*$/g, '').trim();
+    s = s.replace(/\s*[,.;]+$/g, '').trim();
+    return s;
+  }
+
+  function extractDurationValue(text) {
+    const durationValidator = function (v) {
+      if (!v || v.length < 2) return false;
+      if (!/(?:개월|일|년|계약|착수|20\d{2}|~|∼|부터|까지)/.test(v)) return false;
+      if (/^(?:은|는|이|가|을|를|내|중)\b/.test(v)) return false;
+      if (/(?:한다|합니다|하여야|않는다)\.?$/.test(v)) return false;
+      return true;
+    };
+
+    const labels = [
+      '사\\s*업\\s*기\\s*간',
+      '용\\s*역\\s*기\\s*간',
+      '과\\s*업\\s*기\\s*간',
+      '수\\s*행\\s*기\\s*간',
+      '계\\s*약\\s*기\\s*간',
+      '추\\s*진\\s*기\\s*간',
+      '구\\s*축\\s*기\\s*간',
+      '개\\s*발\\s*기\\s*간',
+      '이\\s*행\\s*기\\s*간',
+      '유\\s*지\\s*(?:보\\s*수|관\\s*리)\\s*기\\s*간',
+      '납\\s*품\\s*기\\s*한',
+      '기\\s*간'
+    ];
+    let val = extractFieldValue(text, labels, {
+      minLen: 2,
+      maxLen: 65,
+      validator: durationValidator,
+      allowSingleSpace: true
+    });
+    if (val) return val;
+
+    const topSlice = text.slice(0, 3500);
+    const proseMatch = topSlice.match(/((?:계약\s*(?:체결)?일|착수일|계약일)\s*로부터\s*[^\n,.;]{2,35}(?:개월간|개월|일간|일|까지))/);
+    if (proseMatch && proseMatch[1]) return cleanFieldValue(proseMatch[1], 65);
+
+    const dateSpanMatch = topSlice.match(/(?:사업|용역|과업|계약)\s*기간[^\n]{0,12}?(20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}[^\n]{3,35})/);
+    if (dateSpanMatch && dateSpanMatch[1]) return cleanFieldValue(dateSpanMatch[1], 65);
+
+    return '';
+  }
+
   function cleanFieldValue(raw, maxLen) {
     if (!raw) return '';
     let val = String(raw).split(META_LABEL_BOUNDARY_RE)[0];
@@ -385,53 +464,82 @@
     const requireDate = !!opts.requireDate;
     const minLen = opts.minLen || 2;
     const maxLen = opts.maxLen || 95;
+    const validator = typeof opts.validator === 'function' ? opts.validator : null;
+    const allowSingleSpace = opts.allowSingleSpace !== false;
     const dateCheckRe = /20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}/;
+    const badSingleSpaceStartRe = /^(?:은|는|이|가|을|를|의|에|과|와|및|등|으로|로)\b/;
+    const optParen = '(?:\\s*\\([^)\\n]{1,20}\\))?';
 
-    // 1. Same-line match (colon, pipe, or horizontal spaces)
-    for (let i = 0; i < labelSources.length; i += 1) {
-      const label = labelSources[i];
-      const sameLineRe = new RegExp(
-        '(?:^|\\n)[ \\t]*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷\\-·*]|\\|)?[ \\t]*' +
-        '(?:' + label + ')[ \\t]*(?:[:：\\|]|\\t|[ ]{1,})[ \\t]*([^\\n]{' + minLen + ',130})',
-        'i'
-      );
-      const m = text.match(sameLineRe);
-      if (m && m[1]) {
-        const val = cleanFieldValue(m[1], maxLen);
-        if (val.length >= minLen && (!requireDate || dateCheckRe.test(val))) {
-          return val;
-        }
-      }
-      // Also support inline mid-line label with explicit colon or pipe (e.g. "A | 사업명: B")
-      const inlineColonRe = new RegExp('(?:' + label + ')[ \\t]*[:：\\|][ \\t]*([^\\n]{' + minLen + ',130})', 'i');
-      const m2 = text.match(inlineColonRe);
-      if (m2 && m2[1]) {
-        const val = cleanFieldValue(m2[1], maxLen);
-        if (val.length >= minLen && (!requireDate || dateCheckRe.test(val))) {
-          return val;
-        }
-      }
+    const scopedText = opts.searchScopeLen ? text.slice(0, opts.searchScopeLen) : text;
+    const textsToSearch = opts.searchScopeLen && scopedText.length < text.length ? [scopedText, text] : [text];
+
+    function acceptVal(val, fromSingleSpace) {
+      if (!val || val.length < minLen) return false;
+      if (requireDate && !dateCheckRe.test(val)) return false;
+      if (fromSingleSpace && badSingleSpaceStartRe.test(val)) return false;
+      if (validator && !validator(val)) return false;
+      return true;
     }
 
-    // 2. Wrapped next-line match (common when PDF table cell puts label and value on separate lines)
-    const lines = text.split('\n');
-    for (let i = 0; i < labelSources.length; i += 1) {
-      const labelRe = new RegExp(
-        '^\\s*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷\\-·*]|\\|)?\\s*(?:' + labelSources[i] + ')\\s*[:：\\|]?\\s*$',
-        'i'
-      );
-      for (let li = 0; li < lines.length - 1; li += 1) {
-        if (!labelRe.test(lines[li])) continue;
-        // Look ahead up to 2 lines (skip blank)
-        for (let k = li + 1; k <= Math.min(li + 2, lines.length - 1); k += 1) {
-          const nextLine = lines[k].trim();
-          if (!nextLine) continue;
-          if (NEXT_LINE_IS_LABEL_RE.test(nextLine)) break;
-          const val = cleanFieldValue(nextLine, maxLen);
-          if (val.length >= minLen && (!requireDate || dateCheckRe.test(val))) {
-            return val;
+    for (let ti = 0; ti < textsToSearch.length; ti += 1) {
+      const targetText = textsToSearch[ti];
+
+      // Pass 1: Explicit delimiter (colon, pipe, tab, or 2+ horizontal spaces)
+      for (let i = 0; i < labelSources.length; i += 1) {
+        const label = labelSources[i] + optParen;
+        const explicitRe = new RegExp(
+          '(?:^|\\n)[ \\t]*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷\\-·*]|\\|)?[ \\t]*' +
+          '(?:' + label + ')[ \\t]*(?:[:：\\|]|\\t|[ ]{2,})[ \\t]*([^\\n]{' + minLen + ',130})',
+          'i'
+        );
+        const m = targetText.match(explicitRe);
+        if (m && m[1]) {
+          const val = cleanFieldValue(m[1], maxLen);
+          if (acceptVal(val, false)) return val;
+        }
+        // Inline mid-line label with explicit colon or pipe (e.g. "A | 사업명: B")
+        const inlineColonRe = new RegExp('(?:' + label + ')[ \\t]*[:：\\|][ \\t]*([^\\n]{' + minLen + ',130})', 'i');
+        const m2 = targetText.match(inlineColonRe);
+        if (m2 && m2[1]) {
+          const val = cleanFieldValue(m2[1], maxLen);
+          if (acceptVal(val, false)) return val;
+        }
+      }
+
+      // Pass 2: Wrapped next-line match (PDF table cell label on its own line)
+      const lines = targetText.split('\n');
+      for (let i = 0; i < labelSources.length; i += 1) {
+        const labelRe = new RegExp(
+          '^\\s*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷\\-·*]|\\|)?\\s*(?:' + labelSources[i] + optParen + ')\\s*[:：\\|]?\\s*$',
+          'i'
+        );
+        for (let li = 0; li < lines.length - 1; li += 1) {
+          if (!labelRe.test(lines[li])) continue;
+          for (let k = li + 1; k <= Math.min(li + 2, lines.length - 1); k += 1) {
+            const nextLine = lines[k].trim();
+            if (!nextLine) continue;
+            if (NEXT_LINE_IS_LABEL_RE.test(nextLine)) break;
+            const val = cleanFieldValue(nextLine, maxLen);
+            if (acceptVal(val, false)) return val;
+            break;
           }
-          break;
+        }
+      }
+
+      // Pass 3: Single-space fallback (rejects particle-led prose like "사업명은 ...")
+      if (allowSingleSpace) {
+        for (let i = 0; i < labelSources.length; i += 1) {
+          const label = labelSources[i] + optParen;
+          const singleRe = new RegExp(
+            '(?:^|\\n)[ \\t]*(?:\\d+[.\\)]|[가-하]\\.|[①-⑮]|[■□●○▪▫◆◇▶▷\\-·*]|\\|)?[ \\t]*' +
+            '(?:' + label + ')[ ]+([^\\n]{' + minLen + ',130})',
+            'i'
+          );
+          const m3 = targetText.match(singleRe);
+          if (m3 && m3[1]) {
+            const val = cleanFieldValue(m3[1], maxLen);
+            if (acceptVal(val, true)) return val;
+          }
         }
       }
     }
@@ -457,18 +565,22 @@
       '공\\s*사\\s*명',
       '물\\s*품\\s*명',
       '품\\s*명'
-    ], { minLen: 3, maxLen: 95 });
+    ], { minLen: 4, maxLen: 95, validator: isValidProjectName, searchScopeLen: 2500 });
 
     if (!projectName) {
-      const topSlice = text.slice(0, 1000);
-      const quoted = topSlice.match(/[「『“"]([^」』”"\n]{4,80}(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅|시스템|플랫폼)[^」』”"\n]{0,30})[」』”"]/);
-      if (quoted && quoted[1]) {
-        projectName = normalizeSpace(quoted[1]);
-      } else {
+      const topSlice = text.slice(0, 1200);
+      const quotedAll = topSlice.match(/[「『“"]([^」』”"\n]{4,80}(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅|시스템|플랫폼)[^」』”"\n]{0,30})[」』”"]/g) || [];
+      for (let i = 0; i < quotedAll.length; i += 1) {
+        const inner = normalizeSpace(quotedAll[i].slice(1, -1));
+        if (isValidProjectName(inner)) {
+          projectName = inner;
+          break;
+        }
+      }
+      if (!projectName) {
         const topLines = topSlice.split('\n').map(function (l) { return normalizeSpace(l); });
         const candidateLine = topLines.find(function (l) {
-          if (l.length < 6 || l.length > 80) return false;
-          if (/^(?:입\s*찰\s*공\s*고|용\s*역\s*입\s*찰\s*공\s*고|공\s*고\s*문|공\s*고|제\s*안\s*요\s*청)/.test(l)) return false;
+          if (!isValidProjectName(l)) return false;
           if (/^(?:\d+[.\)]|[가-하]\.)/.test(l)) return false;
           return /(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅)$/.test(l);
         });
@@ -519,7 +631,6 @@
     ], { minLen: 6, maxLen: 30, requireDate: true });
     let noticeDate = parseKoreanDate(noticeDateRaw);
     if (!noticeDate) {
-      // Fallback: look near end of document for standalone signing date like "2026년 12월 10일"
       const allDates = extractAllDates(text);
       const datedHint = allDates.find(function (d) {
         return /공고일|작성일/.test(d.context);
@@ -531,39 +642,49 @@
       }
     }
 
-    let deadline = extractFieldValue(text, [
+    // Pass 1: Explicit closing date-time (마감일시/기한) labels
+    let deadlineRaw = extractFieldValue(text, [
       '제\\s*출\\s*마\\s*감\\s*일\\s*시',
       '입\\s*찰\\s*마\\s*감\\s*일\\s*시',
       '전\\s*자\\s*입\\s*찰\\s*서\\s*마\\s*감\\s*일\\s*시',
       '입\\s*찰\\s*서\\s*제\\s*출\\s*마\\s*감(?:\\s*일\\s*시)?',
       '제\\s*안\\s*서\\s*제\\s*출\\s*마\\s*감(?:\\s*일\\s*시)?',
-      '제\\s*안\\s*서\\s*제\\s*출\\s*(?:일\\s*시|기\\s*간|기\\s*한)',
-      '입\\s*찰\\s*서\\s*제\\s*출\\s*(?:일\\s*시|기\\s*간|기\\s*한)',
       '입\\s*찰\\s*참\\s*가\\s*(?:등\\s*록|신\\s*청)\\s*마\\s*감(?:\\s*일\\s*시)?',
-      '서\\s*류\\s*제\\s*출\\s*(?:마\\s*감|일\\s*시|기\\s*간|기\\s*한)',
+      '서\\s*류\\s*제\\s*출\\s*마\\s*감(?:\\s*일\\s*시)?',
       '제\\s*출\\s*기\\s*한',
       '마\\s*감\\s*일\\s*시',
       '접\\s*수\\s*마\\s*감(?:\\s*일\\s*시)?',
       '접\\s*수\\s*기\\s*한',
-      '접\\s*수\\s*기\\s*간',
-      '제\\s*출\\s*일\\s*시',
-      '제\\s*출\\s*기\\s*간',
       '마\\s*감\\s*일'
-    ], { minLen: 6, maxLen: 60, requireDate: true });
+    ], { minLen: 6, maxLen: 80, requireDate: true });
 
-    if (!deadline) {
+    // Pass 2: Period labels fallback (extract ONLY closing date-time from range!)
+    if (!deadlineRaw) {
+      deadlineRaw = extractFieldValue(text, [
+        '제\\s*안\\s*서\\s*제\\s*출\\s*(?:일\\s*시|기\\s*간|기\\s*한)',
+        '입\\s*찰\\s*서\\s*제\\s*출\\s*(?:일\\s*시|기\\s*간|기\\s*한)',
+        '서\\s*류\\s*제\\s*출\\s*(?:일\\s*시|기\\s*간|기\\s*한)',
+        '접\\s*수\\s*기\\s*간',
+        '제\\s*출\\s*일\\s*시',
+        '제\\s*출\\s*기\\s*간'
+      ], { minLen: 6, maxLen: 90, requireDate: true });
+    }
+
+    if (!deadlineRaw) {
       const deadlineLines = text.split('\n');
       for (let i = 0; i < deadlineLines.length; i += 1) {
         const l = normalizeSpace(deadlineLines[i]);
         if (/(?:마감|제출|접수)/.test(l) && /20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}/.test(l) && /\d{1,2}\s*[:시]\s*\d{0,2}/.test(l)) {
-          const dm = l.match(/(20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}[^\n]{0,35})/);
+          const dm = l.match(/(20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}[^\n]{0,60})/);
           if (dm && dm[1]) {
-            deadline = cleanFieldValue(dm[1], 55);
+            deadlineRaw = cleanFieldValue(dm[1], 80);
             break;
           }
         }
       }
     }
+
+    const deadline = extractDeadlineEndFromValue(deadlineRaw);
 
     const budget = extractFieldValue(text, [
       '사\\s*업\\s*예\\s*산',
@@ -573,6 +694,8 @@
       '예\\s*산\\s*액',
       '배\\s*정\\s*예\\s*산'
     ], { minLen: 3, maxLen: 50 });
+
+    const duration = extractDurationValue(text);
 
     let contractMethod = extractFieldValue(text, [
       '계\\s*약\\s*방\\s*법',
@@ -596,6 +719,7 @@
       noticeDate,
       deadline,
       budget,
+      duration,
       contractMethod,
       jointVentureAllowed
     };
@@ -949,23 +1073,26 @@
     const otherPageLimits = [];
     const seenOther = new Set();
     let maxPages = null;
+    let explicitNoLimit = false;
     let pageLimitEvidence = '';
     let pageLimitNote = '';
 
-    const quantRe = /정량(?:적)?\s*(?:제안서|평가\s*(?:자료|서류)|부문)?/;
-    const otherTypeRe = /(발표\s*자료|발표\s*용|PT|프리젠테이션|프레젠테이션|정성(?:적)?\s*(?:제안서|평가)?|기술\s*제안서|요약서|제안\s*요약)/i;
-    const noLimitRe = /(?:분량\s*)?(?:제한\s*없음|제한없음|쪽수\s*제한\s*없음|페이지\s*제한\s*없음|분량\s*자유)/;
-    const numLimitRe = /(\d{1,3})\s*(?:쪽|페이지|매|p)\s*(?:이내|내외|미만)/i;
+    // STRICT: must name 정량제안서 / 정량적 제안서 / 정량평가자료 explicitly
+    const quantRe = /정량(?:적)?\s*(?:제안서|평가\s*(?:자료|서류)|지표\s*(?:제안서|서류))/;
+    const otherTypeRe = /(발표\s*자료|발표\s*용|발표|제안\s*설명|PT|PPT|파워포인트|프리젠테이션|프레젠테이션|슬라이드|정성(?:적)?|기술\s*제안서|요약서|요약본|제안\s*요약|본문|이력서|이력사항|서식|별지)/i;
+    const noLimitRe = /(?:분량\s*|쪽수\s*|페이지\s*|별도\s*)?(?:제한\s*없음|제한없음|분량\s*자유|자유\s*분량|해당\s*없음)/;
+    const numLimitRe = /(\d{1,3})\s*(?:쪽|페이지|매|p)\s*(?:이내|내외|미만|이하)/i;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = normalizeSpace(lines[i]);
       if (!line) continue;
 
-      const hasQuant = quantRe.test(line);
+      const quantMatch = line.match(quantRe);
+      const hasQuant = !!quantMatch;
       const otherMatch = line.match(otherTypeRe);
       const numMatch = line.match(numLimitRe);
 
-      // Collect non-정량 page limits (발표자료/정성제안서/요약서) separately as reference only
+      // Collect non-정량 page limits (발표자료/PPT/정성제안서/요약서) separately as reference only
       if (otherMatch && numMatch) {
         const label = `${otherMatch[1].replace(/\s+/g, '')} ${numMatch[0]}`;
         if (!seenOther.has(label)) {
@@ -974,19 +1101,27 @@
         }
       }
 
-      // Check explicit "정량제안서 분량 제한 없음"
-      if (hasQuant && noLimitRe.test(line)) {
+      // Check explicit "정량제안서 ... 제한 없음" on same line OR wrapped onto next line
+      const nextLine = i + 1 < lines.length ? normalizeSpace(lines[i + 1]) : '';
+      if (hasQuant && (noLimitRe.test(line) || (!otherMatch && nextLine && !otherTypeRe.test(nextLine) && noLimitRe.test(nextLine)))) {
+        explicitNoLimit = true;
         maxPages = null;
         pageLimitNote = '제한 없음';
         pageLimitEvidence = line.slice(0, 120);
         continue;
       }
 
-      // STRICT: Only accept a numeric page limit when the SAME line explicitly names 정량제안서
-      // and does NOT belong to 발표자료 / 정성제안서 / 요약서 / PT
-      if (hasQuant && !otherMatch && numMatch && maxPages == null && pageLimitNote !== '제한 없음') {
-        maxPages = parseInt(numMatch[1], 10);
-        pageLimitEvidence = line.slice(0, 120);
+      // STRICT: Only accept numeric limit if NOT explicitNoLimit, line explicitly names 정량제안서,
+      // does NOT contain any other doc type (발표/PPT/정성/이력서/서식/본문/요약),
+      // number appears AFTER 정량제안서, and number >= 5 (prevents 1~2p form instructions).
+      if (!explicitNoLimit && hasQuant && !otherMatch && numMatch && maxPages == null) {
+        const qIdx = quantMatch.index || 0;
+        const nIdx = numMatch.index || 0;
+        const nVal = parseInt(numMatch[1], 10);
+        if (nIdx > qIdx && nVal >= 5) {
+          maxPages = nVal;
+          pageLimitEvidence = line.slice(0, 120);
+        }
       }
     }
 
@@ -1009,11 +1144,14 @@
       '과\\s*업\\s*명',
       '공\\s*고\\s*명',
       '건\\s*명'
-    ], { minLen: 3, maxLen: 95 });
+    ], { minLen: 4, maxLen: 95, validator: isValidProjectName, searchScopeLen: 2500 });
     if (!projectName) {
-      const topSlice = text.slice(0, 1000);
-      const quoted = topSlice.match(/[「『“"]([^」』”"\n]{4,80}(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅|시스템|플랫폼)[^」』”"\n]{0,30})[」』”"]/);
-      if (quoted && quoted[1]) projectName = normalizeSpace(quoted[1]);
+      const topSlice = text.slice(0, 1200);
+      const quotedAll = topSlice.match(/[「『“"]([^」』”"\n]{4,80}(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅|시스템|플랫폼)[^」』”"\n]{0,30})[」』”"]/g) || [];
+      for (let i = 0; i < quotedAll.length; i += 1) {
+        const inner = normalizeSpace(quotedAll[i].slice(1, -1));
+        if (isValidProjectName(inner)) { projectName = inner; break; }
+      }
     }
 
     let agency = extractFieldValue(text, [
@@ -1034,12 +1172,7 @@
       '배\\s*정\\s*예\\s*산'
     ], { minLen: 3, maxLen: 50 });
 
-    const duration = extractFieldValue(text, [
-      '사\\s*업\\s*기\\s*간',
-      '용\\s*역\\s*기\\s*간',
-      '과\\s*업\\s*기\\s*간',
-      '수\\s*행\\s*기\\s*간'
-    ], { minLen: 3, maxLen: 55 });
+    const duration = extractDurationValue(text);
 
     const quantScoreMatch = evalText.match(/정량(?:적|평가)?\s*(?:평가|부문|제안서)?[^\n]{0,20}?(\d{1,2})\s*점/)
       || text.match(/정량(?:적|평가)?\s*(?:평가|부문|제안서)?[^\n]{0,20}?(\d{1,2})\s*점/);
@@ -1158,6 +1291,35 @@
         evidence: pmHit.snippet
       });
     }
+
+    // Dedicated deep 참여인력 content & evidence attachment audit
+    const requiredEvidenceTypes = [
+      { key: 'employment', label: '재직증명서', kw: ['재직증명서'] },
+      { key: 'insurance', label: '4대보험가입증명서', kw: ['4대보험', '4대사회보험', '건강보험자격득실', '국민연금', '가입내역서', '가입증명서', '사업장가입자명부'] },
+      { key: 'career', label: '경력증명서', kw: ['경력증명서', '소프트웨어기술자 경력', 'SW기술자 경력'] },
+      { key: 'license', label: '자격증 사본', kw: ['자격증', '기술사', '정보처리기사', '감리사'] },
+      { key: 'education', label: '학력증명서', kw: ['학력증명서', '졸업증명서'] }
+    ].map(function (ev) {
+      const hit = findFirstKeyword(personnelSection, ev.kw) || findFirstKeyword(evalText, ev.kw) || findFirstKeyword(text, ev.kw);
+      return {
+        key: ev.key,
+        label: ev.label,
+        kw: ev.kw,
+        required: !!hit && ev.key !== 'education'
+      };
+    });
+
+    items.push({
+      id: makeId('rfp_per_audit'),
+      category: 'personnel',
+      title: '참여인력 내용 입력 및 증빙 첨부 정밀 점검',
+      requirement: '참여인력 명단·기술등급/경력·투입률 입력 여부, 미기재 공란, 인원별 증빙서류(목차 제외 실제 첨부) 현황을 종합 점검합니다.',
+      requiredLevel: '필수',
+      enabled: true,
+      checkType: 'personnel_audit',
+      params: { requiredEvidences: requiredEvidenceTypes },
+      evidence: '목차 언급은 제외하고 실제 본문·첨부 파일 기준으로 검증'
+    });
 
     // 3. 실적 (performance)
     const performanceScore = extractScoreNear(evalText, /(?:수행실적|유사실적|사업실적)/)
