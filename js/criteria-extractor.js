@@ -453,7 +453,7 @@
 
   function stripProjectNamePrefix(val) {
     if (!val) return '';
-    let s = normalizeSpace(val);
+    let s = normalizeSpace(val).replace(/^[❍○●■□▪▫◆◇▶▷◦•ㆍ◈❖‣※\-–—·\s]+/, '').trim();
     const explicitPrefixRe = /^(?:(?:공고문|입찰\s*공고문?|제안\s*요청서)\s*)?(?:입찰\s*)?(?:공\s*고\s*명|공\s*고\s*제\s*목|사\s*업\s*명|사\s*업\s*건\s*명|용\s*역\s*명|용\s*역\s*건\s*명|과\s*업\s*명|계\s*약\s*건\s*명|입\s*찰\s*건\s*명|건\s*명|공\s*사\s*명|물\s*품\s*명)\s*[:：;]\s*/;
     for (let i = 0; i < 3; i += 1) {
       const next = normalizeSpace(s.replace(explicitPrefixRe, ''));
@@ -486,6 +486,8 @@
     if (HEADER_NOISE_WORD_RE.test(compact)) return false;
     if (/^[\d.,\s~\-원부건일시년월()]+$/.test(s)) return false;
     if (/(?:참조하시기|확인하시기|제출하여야|기재하여야|유의하시기|문의하시기|방문하여|접속하여|별도\s*안내|공고\s*참조|따릅니다)/.test(s)) return false;
+    if (/(?:원본대조필|전자입찰서|e-발주시스템|홈페이지|전화번호|팩스번호|이메일|@)/i.test(s)) return false;
+    if (/^(?:단,|참고|예시|문의)/.test(s)) return false;
     // Reject table-header noise like "입찰구분 진행상태" or "구분 내용 비고"
     const words = s.split(/[\s,·\/|]+/).filter(Boolean);
     if (words.length >= 1 && words.every(function (w) { return HEADER_NOISE_WORD_RE.test(w.replace(/\s+/g, '')); })) return false;
@@ -590,13 +592,23 @@
     const minLen = opts.minLen || 2;
     const maxLen = opts.maxLen || 95;
     const validator = typeof opts.validator === 'function' ? opts.validator : null;
+    const postClean = typeof opts.postClean === 'function' ? opts.postClean : null;
+    const joinContinuationLine = !!opts.joinContinuationLine;
     const allowSingleSpace = opts.allowSingleSpace !== false;
     const dateCheckRe = /20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}/;
     const badSingleSpaceStartRe = /^(?:은|는|이|가|을|를|의|에|과|와|및|등|으로|로)\b/;
+    const contBulletStartRe = /^(?:\d+[.\)]|[가-하][.\)]|[①-⑮]|[■□●○▪▫◆◇▶▷◦•ㆍ◈❖‣※❍\-·*]|\||\[)/;
+    const contProjEndRe = /(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅)(?:\([^)]{1,12}\))?$/;
     const optParen = '(?:\\s*\\([^)\\n]{1,20}\\))?';
 
     const scopedText = opts.searchScopeLen ? text.slice(0, opts.searchScopeLen) : text;
     const textsToSearch = opts.searchScopeLen && scopedText.length < text.length ? [scopedText, text] : [text];
+
+    function finalizeVal(raw) {
+      let val = cleanFieldValue(raw, maxLen);
+      if (postClean && val) val = postClean(val);
+      return val;
+    }
 
     function acceptVal(val, fromSingleSpace) {
       if (!val || val.length < minLen) return false;
@@ -606,38 +618,91 @@
       return true;
     }
 
+    function shouldJoinNextLine(baseVal, nextLine) {
+      if (!nextLine || nextLine.length > 45) return false;
+      if (NEXT_LINE_IS_LABEL_RE.test(nextLine)) return false;
+      if (contBulletStartRe.test(nextLine)) return false;
+      const openParens = (baseVal.match(/\(/g) || []).length;
+      const closeParens = (baseVal.match(/\)/g) || []).length;
+      if (openParens > closeParens) return true;
+      if (!hasProjectNoun(baseVal) && hasProjectNoun(nextLine)) return true;
+      if (contProjEndRe.test(nextLine)) return true;
+      return false;
+    }
+
+    function tryMatchWithContinuation(rawVal, nextLineCandidate, fromSingleSpace) {
+      const baseVal = finalizeVal(rawVal);
+      if (joinContinuationLine && nextLineCandidate) {
+        const nextTrim = String(nextLineCandidate).trim();
+        if (shouldJoinNextLine(baseVal, nextTrim)) {
+          const joined = finalizeVal(baseVal + ' ' + nextTrim);
+          if (acceptVal(joined, fromSingleSpace)) return joined;
+        }
+      }
+      if (acceptVal(baseVal, fromSingleSpace)) return baseVal;
+      return '';
+    }
+
+    function getNextLineAt(src, matchEnd) {
+      const nlIdx = src.indexOf('\n', matchEnd);
+      if (nlIdx < 0) return '';
+      // Ensure match ended on this same line
+      const between = src.slice(matchEnd, nlIdx);
+      if (between.trim().length > 0 && between.indexOf('|') >= 0) return '';
+      let pos = nlIdx + 1;
+      for (let skip = 0; skip < 2 && pos < src.length; skip += 1) {
+        const endNl = src.indexOf('\n', pos);
+        const line = endNl >= 0 ? src.slice(pos, endNl) : src.slice(pos);
+        if (line.trim()) return line.trim();
+        if (endNl < 0) break;
+        pos = endNl + 1;
+      }
+      return '';
+    }
+
     for (let ti = 0; ti < textsToSearch.length; ti += 1) {
       const targetText = textsToSearch[ti];
 
-      // Pass 1: Explicit delimiter (colon, pipe, tab, or 2+ horizontal spaces)
+      // Pass 1: Explicit delimiter (colon, pipe, tab, or 2+ horizontal spaces) — iterate ALL matches
       for (let i = 0; i < labelSources.length; i += 1) {
         const label = labelSources[i] + optParen;
         const explicitRe = new RegExp(
           '(?:^|\\n)[ \\t]*' + FIELD_BULLET_PREFIX + '[ \\t]*' +
           '(?:' + label + ')[ \\t]*(?:[:：\\|]|\\t|[ ]{2,})[ \\t]*([^\\n]{' + minLen + ',130})',
-          'i'
+          'gi'
         );
-        const m = targetText.match(explicitRe);
-        if (m && m[1]) {
-          const val = cleanFieldValue(m[1], maxLen);
-          if (acceptVal(val, false)) return val;
+        let m;
+        while ((m = explicitRe.exec(targetText)) !== null) {
+          if (m[1]) {
+            const nextLine = joinContinuationLine ? getNextLineAt(targetText, m.index + m[0].length) : '';
+            const hit = tryMatchWithContinuation(m[1], nextLine, false);
+            if (hit) return hit;
+          }
+          if (explicitRe.lastIndex === m.index) explicitRe.lastIndex += 1;
         }
         // Mid-line 2-column table match (e.g. "사업명 ...   발주기관  한국디지털원")
         const midColRe = new RegExp(
           '(?:[ \\t]{2,}|\\t|\\|)[ \\t]*(?:' + label + ')[ \\t]*(?:[:：\\|]|\\t|[ ]{2,})[ \\t]*([^\\n]{' + minLen + ',130})',
-          'i'
+          'gi'
         );
-        const mc = targetText.match(midColRe);
-        if (mc && mc[1]) {
-          const val = cleanFieldValue(mc[1], maxLen);
-          if (acceptVal(val, false)) return val;
+        let mc;
+        while ((mc = midColRe.exec(targetText)) !== null) {
+          if (mc[1]) {
+            const hit = tryMatchWithContinuation(mc[1], '', false);
+            if (hit) return hit;
+          }
+          if (midColRe.lastIndex === mc.index) midColRe.lastIndex += 1;
         }
         // Inline mid-line label with explicit colon or pipe (e.g. "A | 사업명: B")
-        const inlineColonRe = new RegExp('(?:' + label + ')[ \\t]*[:：\\|][ \\t]*([^\\n]{' + minLen + ',130})', 'i');
-        const m2 = targetText.match(inlineColonRe);
-        if (m2 && m2[1]) {
-          const val = cleanFieldValue(m2[1], maxLen);
-          if (acceptVal(val, false)) return val;
+        const inlineColonRe = new RegExp('(?:' + label + ')[ \\t]*[:：\\|][ \\t]*([^\\n]{' + minLen + ',130})', 'gi');
+        let m2;
+        while ((m2 = inlineColonRe.exec(targetText)) !== null) {
+          if (m2[1]) {
+            const nextLine = joinContinuationLine ? getNextLineAt(targetText, m2.index + m2[0].length) : '';
+            const hit = tryMatchWithContinuation(m2[1], nextLine, false);
+            if (hit) return hit;
+          }
+          if (inlineColonRe.lastIndex === m2.index) inlineColonRe.lastIndex += 1;
         }
       }
 
@@ -654,8 +719,14 @@
             const nextLine = lines[k].trim();
             if (!nextLine) continue;
             if (NEXT_LINE_IS_LABEL_RE.test(nextLine)) break;
-            const val = cleanFieldValue(nextLine, maxLen);
-            if (acceptVal(val, false)) return val;
+            let contLine = '';
+            if (joinContinuationLine && k + 1 < lines.length) {
+              for (let k2 = k + 1; k2 <= Math.min(k + 2, lines.length - 1); k2 += 1) {
+                if (lines[k2].trim()) { contLine = lines[k2].trim(); break; }
+              }
+            }
+            const hit = tryMatchWithContinuation(nextLine, contLine, false);
+            if (hit) return hit;
             break;
           }
         }
@@ -668,12 +739,16 @@
           const singleRe = new RegExp(
             '(?:^|\\n)[ \\t]*' + FIELD_BULLET_PREFIX + '[ \\t]*' +
             '(?:' + label + ')[ ]+([^\\n]{' + minLen + ',130})',
-            'i'
+            'gi'
           );
-          const m3 = targetText.match(singleRe);
-          if (m3 && m3[1]) {
-            const val = cleanFieldValue(m3[1], maxLen);
-            if (acceptVal(val, true)) return val;
+          let m3;
+          while ((m3 = singleRe.exec(targetText)) !== null) {
+            if (m3[1]) {
+              const nextLine = joinContinuationLine ? getNextLineAt(targetText, m3.index + m3[0].length) : '';
+              const hit = tryMatchWithContinuation(m3[1], nextLine, true);
+              if (hit) return hit;
+            }
+            if (singleRe.lastIndex === m3.index) singleRe.lastIndex += 1;
           }
         }
       }
@@ -807,12 +882,25 @@
 
     // Pass A: Inside "1. 입찰에 부치는 사항" / overview section, requiring a real project noun
     let projectName = bidOverviewSlice
-      ? extractFieldValue(bidOverviewSlice, noticeProjLabels, { minLen: 4, maxLen: 95, validator: strictProjValidator })
+      ? extractFieldValue(bidOverviewSlice, noticeProjLabels, {
+          minLen: 4,
+          maxLen: 95,
+          validator: strictProjValidator,
+          postClean: stripProjectNamePrefix,
+          joinContinuationLine: true
+        })
       : '';
 
     // Pass B: Full text (top 3000 chars prioritized), requiring a real project noun
     if (!projectName) {
-      projectName = extractFieldValue(text, noticeProjLabels, { minLen: 4, maxLen: 95, validator: strictProjValidator, searchScopeLen: 3000 });
+      projectName = extractFieldValue(text, noticeProjLabels, {
+        minLen: 4,
+        maxLen: 95,
+        validator: strictProjValidator,
+        searchScopeLen: 3000,
+        postClean: stripProjectNamePrefix,
+        joinContinuationLine: true
+      });
     }
 
     // Pass C: Quoted project title in top 1500 chars
@@ -820,7 +908,7 @@
       const topSlice = text.slice(0, 1500);
       const quotedAll = topSlice.match(/[「『“"]([^」』”"\n]{4,80}(?:용역|사업|구축|고도화|개발|유지보수|운영|구매|설치|제작|연구|컨설팅|시스템|플랫폼)[^」』”"\n]{0,30})[」』”"]/g) || [];
       for (let i = 0; i < quotedAll.length; i += 1) {
-        const inner = normalizeSpace(quotedAll[i].slice(1, -1));
+        const inner = stripProjectNamePrefix(normalizeSpace(quotedAll[i].slice(1, -1)));
         if (strictProjValidator(inner)) {
           projectName = inner;
           break;
@@ -840,15 +928,7 @@
       }
     }
 
-    // Pass E: Relaxed fallback (without requiring project noun)
-    if (!projectName && bidOverviewSlice) {
-      projectName = extractFieldValue(bidOverviewSlice, noticeProjLabels, { minLen: 4, maxLen: 95, validator: isValidProjectName });
-    }
-    if (!projectName) {
-      projectName = extractFieldValue(text, noticeProjLabels, { minLen: 4, maxLen: 95, validator: isValidProjectName, searchScopeLen: 3000 });
-    }
-
-    // Pass F: Last-resort filename fallback (e.g. "공고문(안)_조종면 기초생활거점조성사업(2단계) 지역역량강화 용역(협상).pdf")
+    // Pass F (prioritized before relaxed Pass E): Strict filename fallback when body yielded no project noun
     if (!projectName && docs && docs.length && docs[0] && docs[0].fileName) {
       const cleanedFile = normalizeSpace(
         String(docs[0].fileName)
@@ -859,6 +939,25 @@
       if (strictProjValidator(cleanedFile)) {
         projectName = cleanedFile;
       }
+    }
+
+    // Pass E: Relaxed fallback (without requiring project noun)
+    if (!projectName && bidOverviewSlice) {
+      projectName = extractFieldValue(bidOverviewSlice, noticeProjLabels, {
+        minLen: 4,
+        maxLen: 95,
+        validator: isValidProjectName,
+        postClean: stripProjectNamePrefix
+      });
+    }
+    if (!projectName) {
+      projectName = extractFieldValue(text, noticeProjLabels, {
+        minLen: 4,
+        maxLen: 95,
+        validator: isValidProjectName,
+        searchScopeLen: 3000,
+        postClean: stripProjectNamePrefix
+      });
     }
     if (projectName) projectName = stripProjectNamePrefix(projectName);
 

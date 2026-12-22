@@ -19,6 +19,10 @@
     otherResults: [],
     quantResults: [],
     overrides: {}, // { [rowId]: { status, memo } }
+    userEditedMeta: {
+      notice: {},
+      rfp: {}
+    },
     filters: {
       allStatus: 'all',
       allScope: 'all',
@@ -176,16 +180,183 @@
     updateStepper();
   }
 
+  function applyNoticeMetaEdit(key, rawVal, opts) {
+    const o = opts || {};
+    if (!state.noticeCriteria) return false;
+    state.noticeCriteria.metadata = state.noticeCriteria.metadata || {};
+    const val = String(rawVal == null ? '' : rawVal).trim();
+    const prevVal = key === 'noticeDate'
+      ? (state.noticeCriteria.metadata.noticeDate ? state.noticeCriteria.metadata.noticeDate.iso : '')
+      : String(state.noticeCriteria.metadata[key] == null ? '' : state.noticeCriteria.metadata[key]);
+    const changed = prevVal !== val;
+    if (key === 'noticeDate') {
+      state.noticeCriteria.metadata.noticeDate = CriteriaExtractor.parseKoreanDate(val);
+    } else {
+      state.noticeCriteria.metadata[key] = val;
+    }
+    if (o.recordUserEdit !== false) {
+      state.userEditedMeta.notice[key] = val;
+    }
+    if (o.clearOverrides && (changed || o.forceClearOverrides)) {
+      if (key === 'projectName') {
+        delete state.overrides.cross_project_name;
+        delete state.overrides.quant_cross_project;
+      } else if (key === 'agency') {
+        delete state.overrides.cross_agency;
+      } else if (key === 'noticeNumber') {
+        delete state.overrides.cross_notice_no;
+      }
+    }
+    return changed;
+  }
+
+  function applyRfpMetaEdit(key, rawVal, opts) {
+    const o = opts || {};
+    if (!state.rfpCriteria) return false;
+    state.rfpCriteria.metadata = state.rfpCriteria.metadata || {};
+    const val = String(rawVal == null ? '' : rawVal).trim();
+    let changed = false;
+    if (key === 'maxPages') {
+      const n = parseInt(val, 10);
+      const pages = isNaN(n) || n <= 0 ? null : n;
+      changed = state.rfpCriteria.metadata.maxPages !== pages;
+      state.rfpCriteria.metadata.maxPages = pages;
+      const idx = state.rfpCriteria.items.findIndex(function (it) { return it.checkType === 'page_limit'; });
+      if (pages == null) {
+        if (idx >= 0) state.rfpCriteria.items.splice(idx, 1);
+      } else if (idx >= 0) {
+        state.rfpCriteria.items[idx].title = `제출 분량 제한 (${pages}쪽 이내)`;
+        state.rfpCriteria.items[idx].requirement = `정량제안서 전체 페이지 수가 ${pages}쪽 이내여야 합니다.`;
+        state.rfpCriteria.items[idx].params = { maxPages: pages };
+        state.rfpCriteria.items[idx].enabled = true;
+      } else {
+        state.rfpCriteria.items.push({
+          id: `custom_rfp_limit_${Date.now()}`,
+          category: 'toc',
+          title: `제출 분량 제한 (${pages}쪽 이내)`,
+          requirement: `정량제안서 전체 페이지 수가 ${pages}쪽 이내여야 합니다.`,
+          requiredLevel: '필수',
+          enabled: true,
+          checkType: 'page_limit',
+          params: { maxPages: pages },
+          evidence: '사용자 직접 설정'
+        });
+      }
+      if (o.rerenderRfp !== false) renderRfpCriteria();
+    } else if (key === 'recentYears' || key === 'periodBase') {
+      if (key === 'recentYears') {
+        const y = parseInt(val, 10);
+        const yrsNext = isNaN(y) || y <= 0 ? null : y;
+        changed = state.rfpCriteria.metadata.recentYears !== yrsNext;
+        state.rfpCriteria.metadata.recentYears = yrsNext;
+      } else {
+        const baseNext = val === 'noticeDate' ? 'noticeDate' : 'deadline';
+        changed = state.rfpCriteria.metadata.periodBase !== baseNext;
+        state.rfpCriteria.metadata.periodBase = baseNext;
+      }
+      const yrs = state.rfpCriteria.metadata.recentYears;
+      const pBase = state.rfpCriteria.metadata.periodBase || 'deadline';
+      const bLabel = pBase === 'noticeDate' ? '공고일' : '제출마감일';
+      const idx = state.rfpCriteria.items.findIndex(function (it) { return it.checkType === 'performance_period'; });
+      if (!yrs) {
+        if (idx >= 0) state.rfpCriteria.items.splice(idx, 1);
+      } else if (idx >= 0) {
+        state.rfpCriteria.items[idx].title = `실적 인정기간 기준 (${bLabel} 기준 ${yrs}년 이내)`;
+        state.rfpCriteria.items[idx].requirement = `${bLabel}로부터 각 실적의 종료일(완료일)이 ${yrs}년 이내여야 합니다.`;
+        state.rfpCriteria.items[idx].params = { recentYears: yrs, periodBase: pBase };
+        state.rfpCriteria.items[idx].enabled = true;
+      } else {
+        state.rfpCriteria.items.push({
+          id: `custom_rfp_perf_${Date.now()}`,
+          category: 'performance',
+          title: `실적 인정기간 기준 (${bLabel} 기준 ${yrs}년 이내)`,
+          requirement: `${bLabel}로부터 각 실적의 종료일(완료일)이 ${yrs}년 이내여야 합니다.`,
+          requiredLevel: '필수',
+          enabled: true,
+          checkType: 'performance_period',
+          params: { recentYears: yrs, periodBase: pBase },
+          evidence: '사용자 직접 설정'
+        });
+      }
+      if (o.rerenderRfp !== false) renderRfpCriteria();
+    } else if (key === 'quantTotalScore') {
+      const s = parseFloat(val);
+      const scoreNext = isNaN(s) ? null : s;
+      changed = state.rfpCriteria.metadata.quantTotalScore !== scoreNext;
+      state.rfpCriteria.metadata.quantTotalScore = scoreNext;
+    } else {
+      const prevVal = String(state.rfpCriteria.metadata[key] == null ? '' : state.rfpCriteria.metadata[key]);
+      changed = prevVal !== val;
+      state.rfpCriteria.metadata[key] = val;
+    }
+    if (o.recordUserEdit !== false) {
+      state.userEditedMeta.rfp[key] = val;
+    }
+    if (o.clearOverrides && (changed || o.forceClearOverrides) && key === 'projectName') {
+      delete state.overrides.quant_cross_project;
+    }
+    return changed;
+  }
+
+  function syncMetaInputsToState() {
+    if (state.noticeCriteria) {
+      const noticeInputs = document.querySelectorAll('#noticeMetaGrid [data-meta-key]');
+      noticeInputs.forEach(function (inp) {
+        const key = inp.getAttribute('data-meta-key');
+        const val = String(inp.value == null ? '' : inp.value).trim();
+        const cur = key === 'noticeDate'
+          ? (state.noticeCriteria.metadata && state.noticeCriteria.metadata.noticeDate ? state.noticeCriteria.metadata.noticeDate.iso : '')
+          : String((state.noticeCriteria.metadata && state.noticeCriteria.metadata[key]) == null ? '' : state.noticeCriteria.metadata[key]);
+        if (val !== cur) {
+          applyNoticeMetaEdit(key, val, { recordUserEdit: true, clearOverrides: true });
+        }
+      });
+    }
+    if (state.rfpCriteria) {
+      const rfpInputs = document.querySelectorAll('#rfpMetaGrid [data-rfp-meta-key]');
+      rfpInputs.forEach(function (inp) {
+        const key = inp.getAttribute('data-rfp-meta-key');
+        const val = String(inp.value == null ? '' : inp.value).trim();
+        const m = state.rfpCriteria.metadata || {};
+        let cur = '';
+        if (key === 'maxPages') cur = m.maxPages ? String(m.maxPages) : '';
+        else if (key === 'recentYears') cur = m.recentYears ? String(m.recentYears) : '';
+        else if (key === 'periodBase') cur = m.periodBase || 'deadline';
+        else if (key === 'quantTotalScore') cur = m.quantTotalScore != null ? String(m.quantTotalScore) : '';
+        else if (key === 'duration') {
+          cur = m.duration || (state.noticeCriteria && state.noticeCriteria.metadata && state.noticeCriteria.metadata.duration) || '';
+        } else {
+          cur = String(m[key] == null ? '' : m[key]);
+        }
+        if (val !== String(cur)) {
+          applyRfpMetaEdit(key, val, { recordUserEdit: true, clearOverrides: true, rerenderRfp: false });
+        }
+      });
+    }
+  }
+
   function rebuildCriteria(role) {
     if (role === 'notice') {
-      state.noticeCriteria = state.docs.notice.length
-        ? CriteriaExtractor.extractNoticeCriteria(state.docs.notice)
-        : null;
+      if (!state.docs.notice.length) {
+        state.noticeCriteria = null;
+        state.userEditedMeta.notice = {};
+      } else {
+        state.noticeCriteria = CriteriaExtractor.extractNoticeCriteria(state.docs.notice);
+        Object.keys(state.userEditedMeta.notice).forEach(function (k) {
+          applyNoticeMetaEdit(k, state.userEditedMeta.notice[k], { recordUserEdit: false, clearOverrides: false });
+        });
+      }
       renderNoticeCriteria();
     } else if (role === 'rfp') {
-      state.rfpCriteria = state.docs.rfp.length
-        ? CriteriaExtractor.extractRfpCriteria(state.docs.rfp)
-        : null;
+      if (!state.docs.rfp.length) {
+        state.rfpCriteria = null;
+        state.userEditedMeta.rfp = {};
+      } else {
+        state.rfpCriteria = CriteriaExtractor.extractRfpCriteria(state.docs.rfp);
+        Object.keys(state.userEditedMeta.rfp).forEach(function (k) {
+          applyRfpMetaEdit(k, state.userEditedMeta.rfp[k], { recordUserEdit: false, clearOverrides: false, rerenderRfp: false });
+        });
+      }
       renderRfpCriteria();
     }
     updateStepper();
@@ -428,6 +599,7 @@
   }
 
   function runReview(silent) {
+    syncMetaInputsToState();
     const canOther = !!(state.noticeCriteria && state.docs.other.length);
     const canQuant = !!(state.rfpCriteria && state.docs.quant.length);
 
@@ -1116,6 +1288,7 @@
 
   function loadSampleScenario() {
     state.overrides = {};
+    state.userEditedMeta = { notice: {}, rfp: {} };
     state.docs.notice = [Parsers.createVirtualDoc(SampleData.sampleNotice.fileName, SampleData.sampleNotice.text)];
     state.docs.rfp = [Parsers.createVirtualDoc(SampleData.sampleRfp.fileName, SampleData.sampleRfp.text)];
     state.docs.other = [Parsers.createVirtualDoc(SampleData.sampleOtherDocs.fileName, SampleData.sampleOtherDocs.text)];
@@ -1144,6 +1317,7 @@
     state.otherResults = [];
     state.quantResults = [];
     state.overrides = {};
+    state.userEditedMeta = { notice: {}, rfp: {} };
     state.filters = {
       allStatus: 'all',
       allScope: 'all',
@@ -1318,6 +1492,13 @@
       }
 
       // 수동 상태 변경 버튼
+      const applyMetaBtn = e.target.closest('[data-apply-meta-review]');
+      if (applyMetaBtn) {
+        syncMetaInputsToState();
+        runReview(false);
+        return;
+      }
+
       const ovBtn = e.target.closest('[data-ov-id]');
       if (ovBtn) {
         const id = ovBtn.getAttribute('data-ov-id');
@@ -1330,90 +1511,33 @@
       }
     });
 
-    // 공고문 메타데이터 직접 수정 반영
+    // 공고문·제안요청서 메타데이터 직접 수정 반영 (input 디바운스 + change + Enter)
+    let metaInputTimer = null;
+    function clearMetaInputTimer() {
+      if (metaInputTimer) {
+        clearTimeout(metaInputTimer);
+        metaInputTimer = null;
+      }
+    }
+
     document.body.addEventListener('change', function (e) {
       const t = e.target;
       if (t.matches('[data-meta-key]') && state.noticeCriteria) {
-        const key = t.getAttribute('data-meta-key');
-        const val = t.value.trim();
-        state.noticeCriteria.metadata = state.noticeCriteria.metadata || {};
-        if (key === 'noticeDate') {
-          state.noticeCriteria.metadata.noticeDate = CriteriaExtractor.parseKoreanDate(val);
-        } else {
-          state.noticeCriteria.metadata[key] = val;
-        }
+        clearMetaInputTimer();
+        applyNoticeMetaEdit(t.getAttribute('data-meta-key'), t.value, { recordUserEdit: true, clearOverrides: true });
         runReview(true);
+        if (state.otherResults.length || state.quantResults.length) {
+          showToast('수정된 기준이 검토 결과에 반영되었습니다.');
+        }
         return;
       }
       if (t.matches('[data-rfp-meta-key]') && state.rfpCriteria) {
-        const key = t.getAttribute('data-rfp-meta-key');
-        const val = t.value.trim();
-        state.rfpCriteria.metadata = state.rfpCriteria.metadata || {};
-        if (key === 'maxPages') {
-          const n = parseInt(val, 10);
-          const pages = isNaN(n) || n <= 0 ? null : n;
-          state.rfpCriteria.metadata.maxPages = pages;
-          const idx = state.rfpCriteria.items.findIndex(function (it) { return it.checkType === 'page_limit'; });
-          if (pages == null) {
-            if (idx >= 0) state.rfpCriteria.items.splice(idx, 1);
-          } else if (idx >= 0) {
-            state.rfpCriteria.items[idx].title = `제출 분량 제한 (${pages}쪽 이내)`;
-            state.rfpCriteria.items[idx].requirement = `정량제안서 전체 페이지 수가 ${pages}쪽 이내여야 합니다.`;
-            state.rfpCriteria.items[idx].params = { maxPages: pages };
-            state.rfpCriteria.items[idx].enabled = true;
-          } else {
-            state.rfpCriteria.items.push({
-              id: `custom_rfp_limit_${Date.now()}`,
-              category: 'toc',
-              title: `제출 분량 제한 (${pages}쪽 이내)`,
-              requirement: `정량제안서 전체 페이지 수가 ${pages}쪽 이내여야 합니다.`,
-              requiredLevel: '필수',
-              enabled: true,
-              checkType: 'page_limit',
-              params: { maxPages: pages },
-              evidence: '사용자 직접 설정'
-            });
-          }
-          renderRfpCriteria();
-        } else if (key === 'recentYears' || key === 'periodBase') {
-          if (key === 'recentYears') {
-            const y = parseInt(val, 10);
-            state.rfpCriteria.metadata.recentYears = isNaN(y) || y <= 0 ? null : y;
-          } else {
-            state.rfpCriteria.metadata.periodBase = val === 'noticeDate' ? 'noticeDate' : 'deadline';
-          }
-          const yrs = state.rfpCriteria.metadata.recentYears;
-          const pBase = state.rfpCriteria.metadata.periodBase || 'deadline';
-          const bLabel = pBase === 'noticeDate' ? '공고일' : '제출마감일';
-          const idx = state.rfpCriteria.items.findIndex(function (it) { return it.checkType === 'performance_period'; });
-          if (!yrs) {
-            if (idx >= 0) state.rfpCriteria.items.splice(idx, 1);
-          } else if (idx >= 0) {
-            state.rfpCriteria.items[idx].title = `실적 인정기간 기준 (${bLabel} 기준 ${yrs}년 이내)`;
-            state.rfpCriteria.items[idx].requirement = `${bLabel}로부터 각 실적의 종료일(완료일)이 ${yrs}년 이내여야 합니다.`;
-            state.rfpCriteria.items[idx].params = { recentYears: yrs, periodBase: pBase };
-            state.rfpCriteria.items[idx].enabled = true;
-          } else {
-            state.rfpCriteria.items.push({
-              id: `custom_rfp_perf_${Date.now()}`,
-              category: 'performance',
-              title: `실적 인정기간 기준 (${bLabel} 기준 ${yrs}년 이내)`,
-              requirement: `${bLabel}로부터 각 실적의 종료일(완료일)이 ${yrs}년 이내여야 합니다.`,
-              requiredLevel: '필수',
-              enabled: true,
-              checkType: 'performance_period',
-              params: { recentYears: yrs, periodBase: pBase },
-              evidence: '사용자 직접 설정'
-            });
-          }
-          renderRfpCriteria();
-        } else if (key === 'quantTotalScore') {
-          const s = parseFloat(val);
-          state.rfpCriteria.metadata.quantTotalScore = isNaN(s) ? null : s;
-        } else {
-          state.rfpCriteria.metadata[key] = val;
-        }
+        clearMetaInputTimer();
+        applyRfpMetaEdit(t.getAttribute('data-rfp-meta-key'), t.value, { recordUserEdit: true, clearOverrides: true, rerenderRfp: true });
         runReview(true);
+        if (state.otherResults.length || state.quantResults.length) {
+          showToast('수정된 기준이 검토 결과에 반영되었습니다.');
+        }
         return;
       }
       if (t.matches('[data-notice-toggle]') && state.noticeCriteria) {
@@ -1438,14 +1562,49 @@
       }
     });
 
-    // 메모 입력 (디바운스 없이 state 즉시 반영)
+    // 메모 및 메타데이터 입력 (메타데이터는 즉시 state 반영 + 220ms 디바운스 재검토)
     document.body.addEventListener('input', function (e) {
       const t = e.target;
+      if (t.matches('[data-meta-key]') && state.noticeCriteria) {
+        applyNoticeMetaEdit(t.getAttribute('data-meta-key'), t.value, { recordUserEdit: true, clearOverrides: true });
+        clearMetaInputTimer();
+        metaInputTimer = setTimeout(function () {
+          metaInputTimer = null;
+          runReview(true);
+        }, 220);
+        return;
+      }
+      if (t.matches('[data-rfp-meta-key]') && state.rfpCriteria) {
+        applyRfpMetaEdit(t.getAttribute('data-rfp-meta-key'), t.value, { recordUserEdit: true, clearOverrides: true, rerenderRfp: false });
+        clearMetaInputTimer();
+        metaInputTimer = setTimeout(function () {
+          metaInputTimer = null;
+          runReview(true);
+        }, 220);
+        return;
+      }
       if (t.matches('[data-ov-memo]')) {
         const id = t.getAttribute('data-ov-memo');
         state.overrides[id] = Object.assign({}, state.overrides[id], { memo: t.value });
         const target = state.otherResults.concat(state.quantResults).find(function (r) { return r.id === id; });
         if (target) target.memo = t.value;
+      }
+    });
+
+    // 메타데이터 입력창 Enter 키로 즉시 재검토
+    document.body.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      const t = e.target;
+      if (t.matches('[data-meta-key]') && state.noticeCriteria) {
+        e.preventDefault();
+        clearMetaInputTimer();
+        applyNoticeMetaEdit(t.getAttribute('data-meta-key'), t.value, { recordUserEdit: true, clearOverrides: true });
+        runReview(false);
+      } else if (t.matches('[data-rfp-meta-key]') && state.rfpCriteria) {
+        e.preventDefault();
+        clearMetaInputTimer();
+        applyRfpMetaEdit(t.getAttribute('data-rfp-meta-key'), t.value, { recordUserEdit: true, clearOverrides: true, rerenderRfp: true });
+        runReview(false);
       }
     });
 

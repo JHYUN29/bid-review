@@ -2432,13 +2432,13 @@
       .replace(/^['‘’\s]+|['‘’\s]+$/g, '')
       .replace(/[,;|]+$/g, '')
       .trim();
-    const twoDigitFull = s.match(/^(\d{2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.?\s*$/);
+    const twoDigitFull = s.match(/^(\d{2})\s*[.\-\/]\s*(\d{1,2})\s*[.\-\/]\s*(\d{1,2})\s*\.?\s*$/);
     if (twoDigitFull) {
       const yy = parseInt(twoDigitFull[1], 10);
       const yyyy = yy >= 70 ? (1900 + yy) : (2000 + yy);
       s = `${yyyy}.${twoDigitFull[2]}.${twoDigitFull[3]}`;
     } else {
-      const twoDigitYM = s.match(/^(\d{2})\s*\.\s*(\d{1,2})\s*\.?\s*$/);
+      const twoDigitYM = s.match(/^(\d{2})\s*[.\-\/]\s*(\d{1,2})\s*\.?\s*$/);
       if (twoDigitYM) {
         const yy = parseInt(twoDigitYM[1], 10);
         const yyyy = yy >= 70 ? (1900 + yy) : (2000 + yy);
@@ -2453,18 +2453,39 @@
     return null;
   }
 
-  function extractPerformanceEndDates(perfSlice, utils) {
+  function normalizeSplitDateRanges(text, dateToken) {
+    let s = String(text || '');
+    const sep = '(?:~|∼|〜|–|—|−|-|부터)';
+    // 1) "START ~\nEND"
+    s = s.replace(new RegExp('(' + dateToken + ')[ \\t]*' + sep + '[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?(' + dateToken + ')', 'g'), '$1 ~ $2');
+    // 2) "START\n~ END"
+    s = s.replace(new RegExp('(' + dateToken + ')[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?' + sep + '[ \\t]*(?:\\|[ \\t]*)?(' + dateToken + ')', 'g'), '$1 ~ $2');
+    // 3) "START\n~\nEND"
+    s = s.replace(new RegExp('(' + dateToken + ')[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?' + sep + '[ \\t]*\\r?\\n[ \\t]*(?:\\|[ \\t]*)?(' + dateToken + ')', 'g'), '$1 ~ $2');
+    return s;
+  }
+
+  function extractPerformanceEndDates(perfSlice, utils, opts) {
+    const o = opts || {};
+    const allowBareSingleDate = o.allowBareSingleDate !== false;
     const entries = [];
     const seen = new Set();
-    const lines = String(perfSlice || '').split('\n');
-    const dateToken = '(?:20\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*\\.?\\s*일?|\\s*\\.?\\s*월?)|[\'‘’]?\\d{2}\\s*\\.\\s*\\d{1,2}(?:\\s*\\.\\s*\\d{1,2}\\s*\\.?|\\s*\\.?))';
-    const rangeRe = new RegExp('(' + dateToken + ')\\s*(?:(?:~|∼|〜|–|—|−|부터)\\s*(?:\\/\\s*)?|-\\s*(?:\\/\\s*)?)(' + dateToken + ')', 'g');
+    const dateToken = '(?:20\\d{2}\\s*[.\\-\\/년]\\s*\\d{1,2}(?:\\s*[.\\-\\/월]\\s*\\d{1,2}\\s*\\.?\\s*일?|\\s*\\.?\\s*월?)|[\'‘’]?\\d{2}\\s*[.\\-\\/]\\s*\\d{1,2}(?:\\s*[.\\-\\/]\\s*\\d{1,2}\\s*\\.?|\\s*\\.?))';
+    const normalized = normalizeSplitDateRanges(perfSlice, dateToken);
+    const lines = normalized.split(/\r?\n/);
+    const rangeRe = new RegExp('(' + dateToken + ')\\s*(?:\\|\\s*)?(?:(?:~|∼|〜|–|—|−|부터)\\s*(?:\\|\\s*)?(?:\\/\\s*)?|-(?=\\s*[\'‘’]?\\d)\\s*(?:\\|\\s*)?(?:\\/\\s*)?)(' + dateToken + ')', 'g');
     const explicitEndRe = new RegExp('(?:이행\\s*완료\\s*일자?|용역\\s*완료\\s*일자?|사업\\s*완료\\s*일자?|납품\\s*완료\\s*일자?|준공\\s*년?월?일자?|완료\\s*일자?|종료\\s*일자?|납품\\s*일자?|사업\\s*종료)\\s*[:：|\\s]*(' + dateToken + ')', 'g');
     const bareEndLabelRe = /^\s*(?:\|?\s*)?(?:이행\s*완료\s*일자?|용역\s*완료\s*일자?|사업\s*완료\s*일자?|납품\s*완료\s*일자?|준공\s*년?월?일자?|완료\s*일자?|종료\s*일자?|납품\s*일자?|사업\s*종료)\s*[:：|]?\s*$/;
-    const barePeriodLabelRe = /^\s*(?:\|?\s*)?(?:계약|용역|이행|사업|수행|과업)\s*기간\s*[:：|]?\s*$/;
+    const periodLabelRe = /(?:계약|용역\s*진행|사업\s*진행|진행|용역|이행|사업|수행|과업)\s*기간/;
+    const barePeriodLabelRe = /^\s*(?:\|?\s*)?(?:계약|용역\s*진행|사업\s*진행|진행|용역|이행|사업|수행|과업)\s*기간\s*[:：|]?\s*$/;
     const trailingRangeRe = new RegExp('(' + dateToken + ')\\s*(?:~|∼|〜|–|—|−|-|부터)\\s*$');
-    const leadingDateRe = new RegExp('^\\s*(' + dateToken + ')');
-    const singleFullRe = /(?:20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*\.?\s*일?|['‘’]?\b\d{2}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}\s*\.?)/g;
+    const unfinishedRangeOnLineRe = new RegExp('(' + dateToken + ')\\s*(?:~|∼|〜|–|—|−|-|부터)(?:\\s*(?:\\||$|[^\\d\\n]{0,20}))');
+    const leadingSepDateRe = new RegExp('^\\s*(?:\\|\\s*)?(?:~|∼|〜|–|—|−|-|부터)\\s*(?:\\|\\s*)?(' + dateToken + ')');
+    const leadingDateRe = new RegExp('^\\s*(?:\\|\\s*)?(' + dateToken + ')');
+    const inlineExcludedSingleRe = new RegExp('(?:계약\\s*(?:체결)?\\s*일자?|계약\\s*년월일|착수\\s*일자?|시작\\s*일자?|발급\\s*일자?|발행\\s*일자?|작성\\s*일자?)\\s*[:：|]?\\s*' + dateToken + '(?!\\s*(?:\\|\\s*)?(?:~|∼|〜|–|—|−|-|부터))', 'g');
+    const singleFullRe = /(?:20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*\.?\s*일?|['‘’]?\b\d{2}\s*[.\-\/]\s*\d{1,2}\s*[.\-\/]\s*\d{1,2}\s*\.?)/g;
+    const anyDateRe = new RegExp(dateToken, 'g');
+    const pureExcludedStartRe = /^(?:\|?\s*)?(?:발급일|발급일자|발행일|발행일자|작성일|작성일자|공고일|유효기간|만료일|제출일|계약체결일|계약체결일자|계약년월일|계약일자|계약일(?:\s*[:：|]|$)|착수일|착수일자|시작일|시작일자|생년월일|설립일)/;
 
     function pushEntry(dateObj, line) {
       if (!dateObj) return;
@@ -2482,11 +2503,34 @@
       return -1;
     }
 
+    function pickLatestDateObj(matches) {
+      let best = null;
+      for (let mi = 0; mi < matches.length; mi += 1) {
+        const dt = parseFlexibleEndDate(matches[mi], utils);
+        if (dt && (!best || dt.timestamp >= best.timestamp)) best = dt;
+      }
+      return best;
+    }
+
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i].trim();
+      const rawLine = lines[i].trim();
+      if (!rawLine) continue;
+
+      // Strip inline single contract/start/issue dates so combined multi-column rows keep their period range
+      const line = rawLine.replace(inlineExcludedSingleRe, ' ').trim();
       if (!line) continue;
-      if (/^(?:발급일|발급일자|발행일|작성일|공고일|유효기간|만료일|제출일|계약일자|계약일(?:\s*[:：|]|$)|생년월일|설립일)/.test(line)) continue;
-      if (/(?:유효기간|만료일|발급일자?|발행일|작성일|계약일자?)\s*[:：|]/.test(line)) continue;
+
+      rangeRe.lastIndex = 0;
+      const hasRangeOnLine = rangeRe.test(line);
+      rangeRe.lastIndex = 0;
+      explicitEndRe.lastIndex = 0;
+      const hasExplicitEndOnLine = explicitEndRe.test(line);
+      explicitEndRe.lastIndex = 0;
+
+      if (!hasRangeOnLine && !hasExplicitEndOnLine) {
+        if (pureExcludedStartRe.test(line)) continue;
+        if (/(?:유효기간|만료일|발급일자?|발행일자?|작성일자?|계약\s*(?:체결)?\s*일자?|착수\s*일자?|시작\s*일자?)\s*[:：|]/.test(line) && !periodLabelRe.test(line)) continue;
+      }
 
       let matchedOnLine = false;
 
@@ -2505,9 +2549,10 @@
             }
           }
         }
+        continue;
       }
 
-      // Priority 0b: Bare completion/period label on its own line -> inspect next line
+      // Priority 0b: Bare completion/period label on its own line -> inspect next line(s)
       if (bareEndLabelRe.test(line) || barePeriodLabelRe.test(line)) {
         const ni = nextNonEmptyIndex(i);
         if (ni > i) {
@@ -2522,7 +2567,7 @@
               continue;
             }
           }
-          if (trailingRangeRe.test(nextLine)) {
+          if (trailingRangeRe.test(nextLine) || unfinishedRangeOnLineRe.test(nextLine)) {
             const ni2 = nextNonEmptyIndex(ni);
             if (ni2 > ni) {
               const nextLine2 = lines[ni2].trim();
@@ -2537,10 +2582,36 @@
               }
             }
           }
+          if (barePeriodLabelRe.test(line)) {
+            // OCR may drop '~' between two dates on same line OR across 2 consecutive lines
+            const fmNext = nextLine.match(singleFullRe);
+            if (fmNext && fmNext.length >= 2) {
+              const endDt = pickLatestDateObj(fmNext);
+              if (endDt) {
+                pushEntry(endDt, line + ' ' + nextLine);
+                i = ni;
+                continue;
+              }
+            }
+            const ni2 = nextNonEmptyIndex(ni);
+            if (ni2 > ni) {
+              const nextLine2 = lines[ni2].trim();
+              const dm1 = nextLine.match(anyDateRe);
+              const dm2 = nextLine2.match(anyDateRe);
+              if (dm1 && dm1.length && dm2 && dm2.length && !pureExcludedStartRe.test(nextLine2)) {
+                const endDt = parseFlexibleEndDate(dm2[dm2.length - 1], utils);
+                if (endDt) {
+                  pushEntry(endDt, line + ' ' + nextLine + ' ' + nextLine2);
+                  i = ni2;
+                  continue;
+                }
+              }
+            }
+          }
           if (bareEndLabelRe.test(line)) {
             const fmNext = nextLine.match(singleFullRe);
             if (fmNext && fmNext.length) {
-              const endDt = parseFlexibleEndDate(fmNext[fmNext.length - 1], utils);
+              const endDt = pickLatestDateObj(fmNext);
               if (endDt) {
                 pushEntry(endDt, line + ' ' + nextLine);
                 i = ni;
@@ -2564,6 +2635,29 @@
       }
       if (matchedOnLine) continue;
 
+      // Priority 1b: Table-wrapped unfinished range (e.g. "2019.06.14 | 2019.06.14 ~ | 262,000,000\n| 2023.12.20 |")
+      if (unfinishedRangeOnLineRe.test(line)) {
+        let foundCont = false;
+        for (let k = i + 1; k <= Math.min(i + 2, lines.length - 1); k += 1) {
+          const contLine = lines[k].trim();
+          if (!contLine) continue;
+          if (pureExcludedStartRe.test(contLine)) break;
+          const cm = contLine.match(leadingDateRe);
+          if (cm && cm[1]) {
+            const endDt = parseFlexibleEndDate(cm[1], utils);
+            if (endDt) {
+              pushEntry(endDt, line + ' ' + contLine);
+              i = k;
+              foundCont = true;
+              break;
+            }
+          }
+        }
+        // Never fall through and pick the start date before '~'
+        if (foundCont) continue;
+        continue;
+      }
+
       // Priority 2: Explicit completion/end date label
       explicitEndRe.lastIndex = 0;
       let em;
@@ -2576,10 +2670,56 @@
       }
       if (matchedOnLine) continue;
 
-      // Priority 3: Single full date on a project line (skip issuance/contract/deadline lines)
+      // Priority 2b: Period label line with 2+ dates where OCR dropped '~' -> take ONLY the last/latest date
+      if (periodLabelRe.test(line)) {
+        const pMatches = line.match(singleFullRe);
+        if (pMatches && pMatches.length >= 2) {
+          const endDt = pickLatestDateObj(pMatches);
+          if (endDt) {
+            pushEntry(endDt, line);
+            continue;
+          }
+        }
+        // Also check next non-empty line if this period line only had the start date
+        if (pMatches && pMatches.length === 1) {
+          const ni = nextNonEmptyIndex(i);
+          if (ni > i) {
+            const nextLine = lines[ni].trim();
+            if (!pureExcludedStartRe.test(nextLine)) {
+              const nm = nextLine.match(leadingSepDateRe) || nextLine.match(leadingDateRe);
+              if (nm && nm[1]) {
+                const endDt = parseFlexibleEndDate(nm[1], utils);
+                if (endDt) {
+                  pushEntry(endDt, line + ' ' + nextLine);
+                  i = ni;
+                  continue;
+                }
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      // Priority 3: Single full date fallback (only when allowed; never pick start date of a split range)
+      if (!allowBareSingleDate) continue;
+      const niPeek = nextNonEmptyIndex(i);
+      if (niPeek > i) {
+        const peekLine = lines[niPeek].trim();
+        const sepM = peekLine.match(leadingSepDateRe);
+        if (sepM && sepM[1]) {
+          const endDt = parseFlexibleEndDate(sepM[1], utils);
+          if (endDt) {
+            pushEntry(endDt, line + ' ' + peekLine);
+            i = niPeek;
+            continue;
+          }
+        }
+      }
+
       const fullMatches = line.match(singleFullRe);
-      if (fullMatches && fullMatches.length && !/계약일|발급일|발행일|작성일|증명함|공고일|기준일|제출마감/.test(line)) {
-        const lastDt = parseFlexibleEndDate(fullMatches[fullMatches.length - 1], utils);
+      if (fullMatches && fullMatches.length && !/계약일|착수일|시작일|발급일|발행일|작성일|증명함|공고일|기준일|제출마감/.test(line)) {
+        const lastDt = pickLatestDateObj(fullMatches);
         if (lastDt) pushEntry(lastDt, line);
       }
     }
@@ -2591,9 +2731,9 @@
     const entries = [];
     const seen = new Set();
     const certTitleRe = /(?:용\s*역\s*(?:수\s*행|이\s*행|완\s*료)?\s*실\s*적\s*증\s*명\s*서|일\s*반\s*용\s*역\s*이\s*행\s*실\s*적\s*증\s*명\s*서|실\s*적\s*증\s*명\s*서|실\s*적\s*확\s*인\s*서)/;
-    const certBodyRe = /(?:계약기간|용역기간|이행기간|사업기간|수행기간|과업기간|준공일|완료일|이행완료|발급기관|위\s*사실을\s*증명|계약금액|용역명|신청인)/;
+    const certBodyRe = /(?:계약기간|용역\s*진행\s*기간|사업\s*진행\s*기간|진행\s*기간|용역기간|이행기간|사업기간|수행기간|과업기간|준공일|완료일|이행완료|발급기관|위\s*사실을\s*증명|계약금액|용역명|신청인)/;
     const certFooterRe = /(?:위\s*사실을\s*증명|증\s*명\s*서\s*발\s*급\s*기\s*관|발\s*급\s*기\s*관\s*[:：]|발\s*급\s*일\s*자?\s*[:：|])/;
-    const singleContractDateRe = /계약\s*일자?\s*[:：|]?\s*(?:20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*\.?\s*일?|['‘’]?\d{2}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}\s*\.?)(?!\s*(?:~|∼|〜|–|—|−|-|부터))/g;
+    const singleContractDateRe = /(?:계약\s*(?:체결)?\s*일자?|계약\s*년월일|착수\s*일자?|시작\s*일자?)\s*[:：|]?\s*(?:20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*\.?\s*일?|['‘’]?\d{2}\s*[.\-\/]\s*\d{1,2}\s*[.\-\/]\s*\d{1,2}\s*\.?)(?!\s*(?:\|\s*)?(?:~|∼|〜|–|—|−|-|부터))/g;
     const projTitleRe = /(?:용\s*역\s*명|사\s*업\s*명|건\s*명)\s*[:：|]\s*([^\n|]{2,60})/;
 
     let totalPageCount = 0;
@@ -2621,7 +2761,7 @@
 
         let certBody = rawText;
         const fm = certFooterRe.exec(certBody);
-        if (fm && fm.index >= 40) {
+        if (fm && fm.index >= 15) {
           certBody = certBody.slice(0, fm.index);
         }
         certBody = certBody.replace(singleContractDateRe, ' ');
@@ -2629,7 +2769,16 @@
         const titleM = rawText.match(projTitleRe);
         const projectTitle = titleM && titleM[1] ? titleM[1].trim().slice(0, 45) : '';
 
-        const found = extractPerformanceEndDates(certBody, utils);
+        // Strict pass first: ONLY explicit completion labels, ranges (END date only), or period-labeled date pairs
+        let found = extractPerformanceEndDates(certBody, utils, { allowBareSingleDate: false });
+        // Fallback ONLY if OCR obliterated both period label and range symbol: keep ONLY the latest date on the page
+        if (!found.length) {
+          const fallback = extractPerformanceEndDates(certBody, utils, { allowBareSingleDate: true });
+          if (fallback.length) {
+            const latest = fallback.reduce(function (a, b) { return a.dateObj.timestamp >= b.dateObj.timestamp ? a : b; });
+            found = [latest];
+          }
+        }
         for (let fi = 0; fi < found.length; fi += 1) {
           const item = found[fi];
           const key = `${item.dateObj.iso}|${pg.pageNum}|${projectTitle}`;
@@ -2907,7 +3056,10 @@
 
     if (meta.projectName) {
       const tokens = coreTokens(meta.projectName);
-      const hitTokens = tokens.filter(function (t) { return fullSubmittedText.indexOf(t) >= 0; });
+      const compactSubmittedText = fullSubmittedText.replace(/\s+/g, '');
+      const hitTokens = tokens.filter(function (t) {
+        return fullSubmittedText.indexOf(t) >= 0 || compactSubmittedText.indexOf(t.replace(/\s+/g, '')) >= 0;
+      });
       const ratio = tokens.length ? hitTokens.length / tokens.length : 1;
 
       if (ratio >= 0.7) {
@@ -3169,7 +3321,10 @@
       || '';
     if (rfpProject) {
       const tokens = coreTokens(rfpProject);
-      const hitTokens = tokens.filter(function (t) { return fullText.indexOf(t) >= 0; });
+      const compactFullText = fullText.replace(/\s+/g, '');
+      const hitTokens = tokens.filter(function (t) {
+        return fullText.indexOf(t) >= 0 || compactFullText.indexOf(t.replace(/\s+/g, '')) >= 0;
+      });
       const ratio = tokens.length ? hitTokens.length / tokens.length : 1;
       results.push({
         id: 'quant_cross_project',

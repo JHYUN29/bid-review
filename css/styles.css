@@ -634,6 +634,19 @@ code {
   word-break: break-word;
 }
 
+.meta-hint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.meta-hint-row .meta-hint {
+  margin-bottom: 0;
+}
+
 .meta-hint {
   margin: 0 0 8px;
 }
