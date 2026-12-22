@@ -1833,21 +1833,24 @@
     const perfDocDefs = [
       { title: '주요사업실적 목록 (총괄표)', kw: ['최근 5개년간 관련 사업실적', '관련 사업실적', '주요사업실적', '사업실적 현황', '수행실적 총괄', '유사용역 수행실적', '수행실적'], always: true },
       { title: '용역이행실적증명서', kw: ['용역수행 실적증명서', '용역수행실적증명서', '용역이행실적증명서', '용역실적증명서', '실적증명서', '이행실적증명서', '수행실적증명서'], always: true },
-      { title: '계약서 사본 / 세금계산서', kw: ['계약서', '세금계산서'], always: false }
+      { title: '계약서 사본 / 세금계산서', kw: ['계약서', '세금계산서'], always: false, checkType: 'perf_fallback_proof' }
     ];
 
     for (let i = 0; i < perfDocDefs.length; i += 1) {
       const pf = perfDocDefs[i];
       const hit = findFirstKeyword(evalText, pf.kw) || findFirstKeyword(text, pf.kw);
       if (!hit && !pf.always) continue;
+      const isFallback = pf.checkType === 'perf_fallback_proof';
       items.push({
         id: makeId('rfp_perf'),
         category: 'performance',
         title: pf.title,
-        requirement: hit ? '제안요청서 실적 평가 증빙 서류' : '실적 평가 기본 증빙 서류',
-        requiredLevel: pf.title.indexOf('계약서') >= 0 ? '조건부' : '필수',
+        requirement: isFallback
+          ? '유사사업 실적 중 실적증명서가 미첨부된 경우 대체 증빙(계약서 사본·세금계산서) 첨부 여부 확인'
+          : (hit ? '제안요청서 실적 평가 증빙 서류' : '실적 평가 기본 증빙 서류'),
+        requiredLevel: isFallback ? '조건부' : '필수',
         enabled: true,
-        checkType: 'keyword',
+        checkType: pf.checkType || 'keyword',
         params: { keywords: pf.kw },
         evidence: hit ? hit.snippet : ''
       });
