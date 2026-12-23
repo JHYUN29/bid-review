@@ -1757,13 +1757,31 @@
       }
     }
 
+    function getGridRowStrings(rowObj) {
+      if (!rowObj) return [];
+      if (Array.isArray(rowObj)) {
+        return rowObj.map(function (c) {
+          if (typeof c === 'string') return c;
+          if (c && typeof c.text === 'string') return c.text;
+          return String(c || '');
+        });
+      }
+      if (Array.isArray(rowObj.fullRowTexts)) {
+        return rowObj.fullRowTexts.map(function (t) { return String(t || ''); });
+      }
+      if (Array.isArray(rowObj.cells)) {
+        return rowObj.cells.map(function (c) { return String((c && c.text) || ''); });
+      }
+      return [];
+    }
+
     function collectFromGridTable(tbl) {
       if (!tbl || !Array.isArray(tbl.rows) || !tbl.rows.length) return;
       // Check if table has a personnel roster header (성명/학력/전공/등급/참여율)
       let headerRowIdx = -1;
       let keepCols = null;
       for (let ri = 0; ri < Math.min(3, tbl.rows.length); ri += 1) {
-        const cells = (tbl.rows[ri] || []).map(function (c) { return String(c || '').replace(/\s+/g, ''); });
+        const cells = getGridRowStrings(tbl.rows[ri]).map(function (c) { return String(c || '').replace(/\s+/g, ''); });
         const hasPersonOrMajor = cells.some(function (c) { return /(?:성명|최종학력|학력|전공|참여율|자격증)/.test(c); });
         if (hasPersonOrMajor) {
           headerRowIdx = ri;
@@ -1777,7 +1795,7 @@
       }
       if (headerRowIdx >= 0 && keepCols) {
         for (let ri = headerRowIdx + 1; ri < tbl.rows.length; ri += 1) {
-          const row = tbl.rows[ri] || [];
+          const row = getGridRowStrings(tbl.rows[ri]);
           keepCols.forEach(function (ci) {
             if (row[ci]) scanCellForTeams(row[ci]);
           });
@@ -1785,7 +1803,7 @@
       } else {
         // Org chart grid: prioritize top rows and leftmost column cells
         for (let ri = 0; ri < tbl.rows.length; ri += 1) {
-          const row = tbl.rows[ri] || [];
+          const row = getGridRowStrings(tbl.rows[ri]);
           row.forEach(function (cell) {
             if (cell) scanCellForTeams(cell);
           });

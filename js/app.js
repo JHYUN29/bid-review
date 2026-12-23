@@ -616,22 +616,39 @@
       return;
     }
 
+    let reviewErrs = [];
     if (canOther) {
-      const resOther = ReviewEngine.reviewOtherDocs(state.noticeCriteria, state.docs.other);
-      state.otherResults = ReviewEngine.applyOverrides(resOther.results, state.overrides);
+      try {
+        const resOther = ReviewEngine.reviewOtherDocs(state.noticeCriteria, state.docs.other);
+        state.otherResults = ReviewEngine.applyOverrides(resOther.results, state.overrides);
+      } catch (errOther) {
+        state.otherResults = [];
+        console.error('기타서류 검토 오류:', errOther);
+        reviewErrs.push('기타서류: ' + ((errOther && errOther.message) || errOther));
+      }
     } else {
       state.otherResults = [];
     }
 
     if (canQuant) {
-      const resQuant = ReviewEngine.reviewQuantitativeProposal(state.rfpCriteria, state.docs.quant, state.noticeCriteria);
-      state.quantResults = ReviewEngine.applyOverrides(resQuant.results, state.overrides);
+      try {
+        const resQuant = ReviewEngine.reviewQuantitativeProposal(state.rfpCriteria, state.docs.quant, state.noticeCriteria);
+        state.quantResults = ReviewEngine.applyOverrides(resQuant.results, state.overrides);
+      } catch (errQuant) {
+        state.quantResults = [];
+        console.error('정량제안서 검토 오류:', errQuant);
+        reviewErrs.push('정량제안서: ' + ((errQuant && errQuant.message) || errQuant));
+      }
     } else {
       state.quantResults = [];
     }
 
     renderReviewDashboard();
-    if (!silent) showToast('기준 대비 자동 검토가 완료되었습니다.');
+    if (reviewErrs.length) {
+      showToast('검토 중 일부 오류가 발생했습니다: ' + reviewErrs.join(' / '));
+    } else if (!silent) {
+      showToast('기준 대비 자동 검토가 완료되었습니다.');
+    }
     updateStepper();
   }
 
@@ -1272,17 +1289,28 @@
   }
 
   async function handleFilesUpload(role, fileList) {
-    if (!fileList || !fileList.length) return;
-    showToast(`파일 ${fileList.length}개 분석 중...`);
-    const { docs, errors } = await Parsers.parseFiles(fileList);
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    showToast(`파일 ${files.length}개 분석 중...`);
+    const { docs, errors } = await Parsers.parseFiles(files);
     if (docs.length) {
       state.docs[role] = state.docs[role].concat(docs);
       renderAllFileLists();
       if (role === 'notice' || role === 'rfp') {
-        rebuildCriteria(role);
-        activateCriteriaTab(role);
+        try {
+          rebuildCriteria(role);
+          activateCriteriaTab(role);
+        } catch (critErr) {
+          console.error('기준 추출 오류:', critErr);
+          showToast('기준 추출 중 오류가 발생했습니다: ' + ((critErr && critErr.message) || critErr));
+        }
       }
-      runReview(true);
+      try {
+        runReview(true);
+      } catch (revErr) {
+        console.error('자동 검토 실행 오류:', revErr);
+        showToast('검토 실행 중 오류가 발생했습니다: ' + ((revErr && revErr.message) || revErr));
+      }
 
       const autoOcrEl = el('chkAutoOcr');
       const scannedNewDocs = docs.filter(function (d) { return d.ext === 'pdf' && d.hasScannedContent && d.pdfDoc; });
@@ -1303,7 +1331,10 @@
     const input = el(`input${role.charAt(0).toUpperCase() + role.slice(1)}`);
     if (!zone || !input) return;
 
-    zone.addEventListener('click', function () { input.click(); });
+    zone.addEventListener('click', function (e) {
+      if (e.target === input) return;
+      input.click();
+    });
     zone.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
@@ -1311,8 +1342,9 @@
       }
     });
     input.addEventListener('change', function () {
-      handleFilesUpload(role, input.files);
+      const picked = Array.from(input.files || []);
       input.value = '';
+      handleFilesUpload(role, picked);
     });
     zone.addEventListener('dragover', function (e) {
       e.preventDefault();
@@ -1324,7 +1356,8 @@
     zone.addEventListener('drop', function (e) {
       e.preventDefault();
       zone.classList.remove('is-dragover');
-      handleFilesUpload(role, e.dataTransfer.files);
+      const dropped = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+      handleFilesUpload(role, dropped);
     });
   }
 
